@@ -18,7 +18,7 @@ const {
   RELEASE,
   isEdition,
   digitalCheckoutEnabled,
-} = require("./lib/digital-config");
+} = require("./_digital/digital-config");
 
 const API_VERSION = "2026-03-25.dahlia";
 // Shown to buyers; config details go to the server log only.

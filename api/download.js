@@ -2,20 +2,20 @@
  * GET /download?s=<cs_...>&e=<edition>&x=<expiry>&t=<token>
  * (rewritten to /api/download in vercel.json)
  *
- * 1. Verify the HMAC link token and expiry (api/lib/link-token.js).
+ * 1. Verify the HMAC link token and expiry (api/_digital/link-token.js).
  * 2. Ask the entitlement service whether this purchase may download the
- *    edition (Phase 1: live Stripe check; api/lib/entitlement.js).
- * 3. 302 to a short-lived presigned R2 URL (api/lib/r2-presign.js).
+ *    edition (Phase 1: live Stripe check; api/_digital/entitlement.js).
+ * 3. 302 to a short-lived presigned R2 URL (api/_digital/r2-presign.js).
  *
  * Env: DOWNLOAD_LINK_SECRET, STRIPE_SECRET_KEY, R2_ACCOUNT_ID,
  *      R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET.
  */
-const { verifyLink } = require("./lib/link-token");
-const { presignR2Get } = require("./lib/r2-presign");
-const { StripeSessionEntitlements } = require("./lib/entitlement");
+const { verifyLink } = require("./_digital/link-token");
+const { presignR2Get } = require("./_digital/r2-presign");
+const { StripeSessionEntitlements } = require("./_digital/entitlement");
 const {
   EDITIONS, LINK_TTL_DAYS, PRESIGN_TTL_SECONDS, isEdition,
-} = require("./lib/digital-config");
+} = require("./_digital/digital-config");
 
 const API_VERSION = "2026-03-25.dahlia";
 const SUPPORT = 'Reply to your license email or <a href="/contact.html">contact us</a>';

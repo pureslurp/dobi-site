@@ -12,10 +12,10 @@ const path = require("path");
 const fetchCalls = [];
 globalThis.fetch = async (url) => { fetchCalls.push(String(url)); throw new Error("network disabled in tests"); };
 
-const config = require("../api/lib/digital-config");
-const { linkToken, verifyLink } = require("../api/lib/link-token");
-const { presignUrl, presignR2Get } = require("../api/lib/r2-presign");
-const { StripeSessionEntitlements } = require("../api/lib/entitlement");
+const config = require("../api/_digital/digital-config");
+const { linkToken, verifyLink } = require("../api/_digital/link-token");
+const { presignUrl, presignR2Get } = require("../api/_digital/r2-presign");
+const { StripeSessionEntitlements } = require("../api/_digital/entitlement");
 const digitalSession = require("../api/create-digital-session");
 const download = require("../api/download");
 
@@ -232,8 +232,8 @@ describe("POST /api/create-digital-session", () => {
   });
 
   test("digital code never references the SSD session endpoint", () => {
-    for (const f of ["api/create-digital-session.js", "api/download.js", "api/lib/entitlement.js",
-      "api/lib/link-token.js", "api/lib/r2-presign.js", "api/lib/digital-config.js"]) {
+    for (const f of ["api/create-digital-session.js", "api/download.js", "api/_digital/entitlement.js",
+      "api/_digital/link-token.js", "api/_digital/r2-presign.js", "api/_digital/digital-config.js"]) {
       const src = fs.readFileSync(path.join(__dirname, "..", f), "utf8");
       assert.ok(!src.includes("require(\"./create-embedded-session") && !src.includes("require('./create-embedded-session"), f);
     }
@@ -552,12 +552,27 @@ describe("checkout.html edition mode", () => {
 
 describe("link lifetime has one source", () => {
   test("no hardcoded 30-day text in the digital code or pages", () => {
-    for (const f of ["api/create-digital-session.js", "api/download.js", "api/lib/entitlement.js",
-      "api/lib/link-token.js", "api/lib/r2-presign.js", "checkout.html", "order-success.html"]) {
+    for (const f of ["api/create-digital-session.js", "api/download.js", "api/_digital/entitlement.js",
+      "api/_digital/link-token.js", "api/_digital/r2-presign.js", "checkout.html", "order-success.html"]) {
       const src = fs.readFileSync(path.join(__dirname, "..", f), "utf8");
       assert.doesNotMatch(src, /30[ -]days?|30-day/, f);
     }
-    const cfg = fs.readFileSync(path.join(__dirname, "..", "api/lib/digital-config.js"), "utf8");
+    const cfg = fs.readFileSync(path.join(__dirname, "..", "api/_digital/digital-config.js"), "utf8");
     assert.strictEqual((cfg.match(/LINK_TTL_DAYS = /g) || []).length, 1);
+  });
+});
+
+describe("Vercel Hobby function limit", () => {
+  // Every .js under api/ is a Serverless Function unless a path segment starts
+  // with "_". Hobby allows at most 12 per deployment.
+  test("api/ deploys at most 12 functions", () => {
+    const root = path.join(__dirname, "..", "api");
+    const walk = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((d) => {
+      if (d.name.startsWith("_") || d.name.startsWith(".")) return [];
+      const p = path.join(dir, d.name);
+      return d.isDirectory() ? walk(p) : (/\.(js|mjs|cjs|ts)$/.test(d.name) ? [p] : []);
+    });
+    const fns = walk(root);
+    assert.ok(fns.length <= 12, `${fns.length} functions: ${fns.map((f) => path.relative(root, f)).join(", ")}`);
   });
 });
