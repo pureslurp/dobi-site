@@ -3,5 +3,8 @@
   "trailingSlash": false,
   "redirects": [
     { "source": "/index.html", "destination": "/", "permanent": true }
+  ],
+  "rewrites": [
+    { "source": "/download", "destination": "/api/download" }
   ]
 }
