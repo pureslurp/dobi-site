@@ -47,8 +47,8 @@ function mockRes() {
   };
 }
 
-function fakeStripeCtor({ createResult, retrieveResult, retrieveError } = {}) {
-  const calls = { ctor: [], create: [], retrieve: [] };
+function fakeStripeCtor({ createResult, retrieveResult, retrieveError, disputes, disputesError } = {}) {
+  const calls = { ctor: [], create: [], retrieve: [], disputes: [] };
   class FakeStripe {
     constructor(key, opts) {
       calls.ctor.push({ key, opts });
@@ -60,6 +60,13 @@ function fakeStripeCtor({ createResult, retrieveResult, retrieveError } = {}) {
             if (retrieveError) throw retrieveError;
             return retrieveResult;
           },
+        },
+      };
+      this.disputes = {
+        list: async (params) => {
+          calls.disputes.push(params);
+          if (disputesError) throw disputesError;
+          return disputes || { data: [], has_more: false };
         },
       };
     }
@@ -181,13 +188,22 @@ describe("POST /api/create-digital-session", () => {
     assert.strictEqual(res.statusCode, 405);
     delete process.env.STRIPE_PRICE_DIGITAL_WINDOWS;
     res = mockRes();
-    await h({ method: "POST", body: { edition: "windows" }, headers: {} }, res);
-    assert.strictEqual(res.statusCode, 500);
-    assert.match(res.body.error, /STRIPE_PRICE_DIGITAL_WINDOWS/);
-    process.env.STRIPE_SECRET_KEY = "nope";
-    res = mockRes();
-    await h({ method: "POST", body: { edition: "mac" }, headers: {} }, res);
-    assert.strictEqual(res.statusCode, 500);
+    const logged = [];
+    const origError = console.error;
+    console.error = (...a) => { logged.push(a.join(" ")); };
+    try {
+      await h({ method: "POST", body: { edition: "windows" }, headers: {} }, res);
+      assert.strictEqual(res.statusCode, 500);
+      // buyers see a generic message; the env name only reaches the server log
+      assert.strictEqual(res.body.error, "Checkout couldn't start. Please try again in a moment.");
+      assert.doesNotMatch(JSON.stringify(res.body), /STRIPE|price/i);
+      assert.ok(logged.some((l) => l.includes("STRIPE_PRICE_DIGITAL_WINDOWS")));
+      process.env.STRIPE_SECRET_KEY = "nope";
+      res = mockRes();
+      await h({ method: "POST", body: { edition: "mac" }, headers: {} }, res);
+      assert.strictEqual(res.statusCode, 500);
+      assert.doesNotMatch(JSON.stringify(res.body), /STRIPE|nope/);
+    } finally { console.error = origError; }
     assert.strictEqual(calls.create.length, 0);
   });
 
@@ -292,7 +308,7 @@ describe("R2 presign (SigV4, no SDK)", () => {
 // ---------------------------------------------------------------- entitlement
 function paidSession(over = {}) {
   return {
-    id: "cs_test_1", payment_status: "paid",
+    id: "cs_test_1", status: "complete", payment_status: "paid",
     metadata: { product_line: "digital", edition: "windows" },
     payment_intent: { id: "pi_1", latest_charge: { id: "ch_1", refunded: false, disputed: false } },
     ...over,
@@ -310,8 +326,9 @@ describe("entitlement (Phase 1: Stripe session check)", () => {
   });
   const cases = [
     ["refunded", paidSession({ payment_intent: { latest_charge: { refunded: true, disputed: false } } })],
-    ["disputed", paidSession({ payment_intent: { latest_charge: { refunded: false, disputed: true } } })],
     ["unpaid", paidSession({ payment_status: "unpaid" })],
+    ["incomplete", paidSession({ status: "open" })],
+    ["incomplete", paidSession({ status: "expired", payment_status: "no_payment_required", payment_intent: null })],
     ["wrong_edition", paidSession({ metadata: { product_line: "digital", edition: "mac" } })],
     ["not_digital", paidSession({ metadata: { edition: "windows" } })],
   ];
@@ -322,6 +339,51 @@ describe("entitlement (Phase 1: Stripe session check)", () => {
       assert.deepStrictEqual(v, { allowed: false, reason });
     });
   }
+  test("100%-off promo ($0, no PaymentIntent) is allowed", async () => {
+    const { FakeStripe, calls } = fakeStripeCtor({ retrieveResult: paidSession({
+      payment_status: "no_payment_required", amount_total: 0, payment_intent: null }) });
+    const v = await new StripeSessionEntitlements(new FakeStripe("k")).check({ subject: SUBJECT, asset: ASSET });
+    assert.deepStrictEqual(v, { allowed: true, reason: "no_payment_required", edition: "windows" });
+    assert.strictEqual(calls.disputes.length, 0);
+  });
+  test("$0 order still needs the digital product line and the right edition", async () => {
+    for (const [reason, metadata] of [["not_digital", { edition: "windows" }], ["wrong_edition", { product_line: "digital", edition: "mac" }]]) {
+      const { FakeStripe } = fakeStripeCtor({ retrieveResult: paidSession({
+        payment_status: "no_payment_required", payment_intent: null, metadata }) });
+      const v = await new StripeSessionEntitlements(new FakeStripe("k")).check({ subject: SUBJECT, asset: ASSET });
+      assert.deepStrictEqual(v, { allowed: false, reason });
+    }
+  });
+
+  const disputedSession = () => paidSession({ payment_intent: { id: "pi_1", latest_charge: { refunded: false, disputed: true } } });
+  for (const [label, disputes, allowed] of [
+    ["open dispute blocks", { data: [{ status: "needs_response" }], has_more: false }, false],
+    ["under review blocks", { data: [{ status: "under_review" }], has_more: false }, false],
+    ["lost blocks", { data: [{ status: "lost" }], has_more: false }, false],
+    ["won restores", { data: [{ status: "won" }], has_more: false }, true],
+    ["closed inquiry restores", { data: [{ status: "warning_closed" }], has_more: false }, true],
+    ["won + open second dispute blocks", { data: [{ status: "won" }, { status: "needs_response" }], has_more: false }, false],
+    ["no disputes found blocks (fail closed)", { data: [], has_more: false }, false],
+    ["unpaged list blocks (fail closed)", { data: [{ status: "won" }], has_more: true }, false],
+  ]) {
+    test(`disputed charge: ${label}`, async () => {
+      const { FakeStripe, calls } = fakeStripeCtor({ retrieveResult: disputedSession(), disputes });
+      const v = await new StripeSessionEntitlements(new FakeStripe("k")).check({ subject: SUBJECT, asset: ASSET });
+      assert.strictEqual(v.allowed, allowed);
+      if (!allowed) assert.strictEqual(v.reason, "disputed");
+      assert.deepStrictEqual(calls.disputes, [{ payment_intent: "pi_1", limit: 10 }]);
+    });
+  }
+  test("dispute lookup errors propagate (download returns 503)", async () => {
+    const { FakeStripe } = fakeStripeCtor({ retrieveResult: disputedSession(), disputesError: new Error("network") });
+    await assert.rejects(new StripeSessionEntitlements(new FakeStripe("k")).check({ subject: SUBJECT, asset: ASSET }));
+  });
+  test("undisputed charges never list disputes", async () => {
+    const { FakeStripe, calls } = fakeStripeCtor({ retrieveResult: paidSession() });
+    await new StripeSessionEntitlements(new FakeStripe("k")).check({ subject: SUBJECT, asset: ASSET });
+    assert.strictEqual(calls.disputes.length, 0);
+  });
+
   test("partial refund keeps access (matches PA: only full refunds revoke)", async () => {
     const { FakeStripe } = fakeStripeCtor({ retrieveResult: paidSession({ payment_intent: { latest_charge: { refunded: false, amount_refunded: 500, disputed: false } } }) });
     const v = await new StripeSessionEntitlements(new FakeStripe("k")).check({ subject: SUBJECT, asset: ASSET });
@@ -408,6 +470,7 @@ describe("GET /download", () => {
     await h({ method: "GET", query: link("windows", NOW_S - 1) }, res);
     assert.strictEqual(res.statusCode, 410);
     assert.match(res.body, /expired/);
+    assert.match(res.body, new RegExp(`last ${config.LINK_TTL_DAYS} days`));
     assert.strictEqual(calls.retrieve.length, 0);
   });
 
@@ -474,7 +537,27 @@ describe("checkout.html edition mode", () => {
   test("digital editions post to the digital endpoint and skip shipping", () => {
     assert.match(html, /DIGITAL_EDITIONS = \["mac", "mac-ssd", "windows", "windows-ssd"\]/);
     assert.match(html, /edition \? "\/api\/create-digital-session" : "\/api\/create-embedded-session"/);
-    assert.match(html, /if \(edition\) return; \/\/ digital: no shipping quote/);
+    assert.match(html, /\/\/ digital: no shipping quote/);
     assert.match(html, /if \(!platform && !edition\)/);
+  });
+  test("US-only is an inline note: no full-page error, no error report", () => {
+    const start = html.indexOf('checkoutForm.on("confirm"');
+    const block = html.slice(start, html.indexOf("var shippingAddress", start));
+    assert.match(block, /setInlineMessage\("Digital editions are only available with a US billing address/);
+    assert.doesNotMatch(block, /showError|reportClientError/);
+    assert.match(html, /id="checkout-inline-message"[^>]*role="alert"[^>]*hidden/);
+    assert.doesNotMatch(html, /digital-country/);
+  });
+});
+
+describe("link lifetime has one source", () => {
+  test("no hardcoded 30-day text in the digital code or pages", () => {
+    for (const f of ["api/create-digital-session.js", "api/download.js", "api/lib/entitlement.js",
+      "api/lib/link-token.js", "api/lib/r2-presign.js", "checkout.html", "order-success.html"]) {
+      const src = fs.readFileSync(path.join(__dirname, "..", f), "utf8");
+      assert.doesNotMatch(src, /30[ -]days?|30-day/, f);
+    }
+    const cfg = fs.readFileSync(path.join(__dirname, "..", "api/lib/digital-config.js"), "utf8");
+    assert.strictEqual((cfg.match(/LINK_TTL_DAYS = /g) || []).length, 1);
   });
 });

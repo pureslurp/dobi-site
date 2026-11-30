@@ -13,7 +13,9 @@
 const { verifyLink } = require("./lib/link-token");
 const { presignR2Get } = require("./lib/r2-presign");
 const { StripeSessionEntitlements } = require("./lib/entitlement");
-const { EDITIONS, PRESIGN_TTL_SECONDS, isEdition } = require("./lib/digital-config");
+const {
+  EDITIONS, LINK_TTL_DAYS, PRESIGN_TTL_SECONDS, isEdition,
+} = require("./lib/digital-config");
 
 const API_VERSION = "2026-03-25.dahlia";
 const SUPPORT = 'Reply to your license email or <a href="/contact.html">contact us</a>';
@@ -21,7 +23,7 @@ const SUPPORT = 'Reply to your license email or <a href="/contact.html">contact 
 const MESSAGES = {
   malformed: [400, "This download link isn't valid", `Please use the link from your license email. ${SUPPORT} if it still doesn't work.`],
   bad_token: [403, "This download link isn't valid", `Please use the link from your license email. ${SUPPORT} if it still doesn't work.`],
-  expired: [410, "This download link has expired", `Download links last 30 days. ${SUPPORT} and we'll send a fresh link for the same license key.`],
+  expired: [410, "This download link has expired", `Download links last ${LINK_TTL_DAYS} days. ${SUPPORT} and we'll send a fresh link for the same license key.`],
   denied: [403, "This purchase can't be downloaded", `${SUPPORT} and we'll sort it out.`],
   unavailable: [503, "Downloads are briefly unavailable", `Please try again in a few minutes. ${SUPPORT} if it keeps happening.`],
 };

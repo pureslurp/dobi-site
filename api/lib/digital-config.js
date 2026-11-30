@@ -5,12 +5,15 @@
  * - Price: $69 plus tax. Amount and tax_behavior ("exclusive") are set on the
  *   Stripe Price objects; the Price IDs come from env vars (PRICE_ENV below).
  * - US-only: ALLOWED_COUNTRIES. Checkout can't restrict billing countries, so
- *   the checkout page blocks other countries before payment and the webhook
- *   logs any that slip through. A Stripe Radar rule is the hard backstop.
+ *   the checkout page shows an inline message and won't confirm a non-US
+ *   billing address it can see. That is client-side only: nothing on the
+ *   server rejects or logs non-US orders. A Stripe Radar rule would be the
+ *   hard backstop.
  * - Promo codes: ALLOW_PROMOTION_CODES.
- * - Download link lifetime: LINK_TTL_DAYS (minted by the PA webhook; shown on
- *   the expired-link page). Presigned R2 URL lifetime: PRESIGN_TTL_SECONDS.
- * - Current release files: RELEASE / OBJECT_KEYS. Bucket name: R2_BUCKET env.
+ * - Download link lifetime: LINK_TTL_DAYS, the only place this site sets it
+ *   (shown on the expired-link page). The links themselves are minted by the
+ *   PA webhook, whose own LINK_TTL_DAYS must match. Presigned R2 URL lifetime: PRESIGN_TTL_SECONDS.
+ * - Current release files: RELEASE / EDITIONS[*].objectKey. Bucket name: R2_BUCKET env.
  */
 
 const RELEASE = "1.4.2";
@@ -47,6 +50,12 @@ const ALLOW_PROMOTION_CODES = true;
 const LINK_TTL_DAYS = 30;
 const PRESIGN_TTL_SECONDS = 6 * 60 * 60;
 const PRODUCT_LINE = "digital";
+// Checkout Session payment_status values that count as paid. A 100%-off promo
+// code completes with "no_payment_required" and no PaymentIntent.
+const PAID_STATUSES = ["paid", "no_payment_required"];
+// Dispute statuses that no longer block downloads (won, or an inquiry closed
+// without becoming a chargeback).
+const CLEARED_DISPUTE_STATUSES = ["won", "warning_closed"];
 
 function isEdition(value) {
   return typeof value === "string" && Object.prototype.hasOwnProperty.call(EDITIONS, value);
@@ -68,6 +77,8 @@ module.exports = {
   LINK_TTL_DAYS,
   PRESIGN_TTL_SECONDS,
   PRODUCT_LINE,
+  PAID_STATUSES,
+  CLEARED_DISPUTE_STATUSES,
   isEdition,
   digitalCheckoutEnabled,
 };

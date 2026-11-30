@@ -119,6 +119,7 @@
       <h1 class="section-title">DoBi <span class="highlight">Checkout</span></h1>
       <p class="section-subtitle" id="checkout-subtitle">Enter your shipping address. Ground shipping is calculated from your ZIP code.</p>
     </div>
+    <p id="checkout-inline-message" class="checkout-lead" role="alert" style="color: var(--danger)" hidden></p>
     <div id="checkout" class="checkout-embed-mount"></div>
   </div>
 </main>
@@ -299,6 +300,18 @@
   var edition = parseEdition();
   var allowedCountries = null;
 
+  function setInlineMessage(text) {
+    var el = document.getElementById("checkout-inline-message");
+    if (!el) return;
+    el.textContent = text || "";
+    el.hidden = !text;
+  }
+
+  function countryAllowed(value) {
+    var country = billingCountry(value);
+    return !(allowedCountries && country && allowedCountries.indexOf(country) === -1);
+  }
+
   function billingCountry(value) {
     var b = value && value.billingAddress;
     var addr = b && (b.address || b);
@@ -452,7 +465,11 @@
         }
         
         checkoutForm.on("change", function (event) {
-          if (edition) return; // digital: no shipping quote
+          if (edition) {
+            // digital: no shipping quote; clear the US-only note once fixed
+            if (countryAllowed(event.value)) setInlineMessage("");
+            return;
+          }
           var value = event.value;
           var status = event.status;
           
@@ -479,11 +496,12 @@
         
         checkoutForm.on("confirm", function (event) {
           if (edition) {
-            var country = billingCountry(event.value);
-            if (allowedCountries && country && allowedCountries.indexOf(country) === -1) {
-              showError("Digital editions are only available to US billing addresses right now.", "digital-country");
+            // Expected case, not an error: inline note, form stays, no report.
+            if (!countryAllowed(event.value)) {
+              setInlineMessage("Digital editions are only available with a US billing address right now. Please use a US billing address to continue.");
               return;
             }
+            setInlineMessage("");
             proceedWithConfirm();
             return;
           }

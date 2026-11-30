@@ -21,6 +21,8 @@ const {
 } = require("./lib/digital-config");
 
 const API_VERSION = "2026-03-25.dahlia";
+// Shown to buyers; config details go to the server log only.
+const GENERIC_ERROR = "Checkout couldn't start. Please try again in a moment.";
 
 function parseBody(req) {
   let body = req.body;
@@ -71,7 +73,8 @@ function makeHandler(StripeCtor, { report = reportError } = {}) {
 
     const secret = process.env.STRIPE_SECRET_KEY;
     if (!secret || !secret.startsWith("sk_")) {
-      return res.status(500).json({ error: "Stripe is not configured." });
+      console.error("create-digital-session: STRIPE_SECRET_KEY missing or malformed");
+      return res.status(500).json({ error: GENERIC_ERROR });
     }
 
     const body = parseBody(req);
@@ -86,7 +89,8 @@ function makeHandler(StripeCtor, { report = reportError } = {}) {
     const priceEnv = EDITIONS[edition].priceEnv;
     const priceId = process.env[priceEnv];
     if (!priceId || !priceId.startsWith("price_")) {
-      return res.status(500).json({ error: `Missing ${priceEnv}.` });
+      console.error(`create-digital-session: ${priceEnv} missing or malformed`);
+      return res.status(500).json({ error: GENERIC_ERROR });
     }
 
     const stripe = new StripeCtor(secret, { apiVersion: API_VERSION });
@@ -95,9 +99,8 @@ function makeHandler(StripeCtor, { report = reportError } = {}) {
         buildSessionParams(edition, priceId, baseUrl(req))
       );
       if (!session.client_secret) {
-        return res.status(500).json({
-          error: "Checkout couldn't start. Please try again in a moment.",
-        });
+        console.error("create-digital-session: session has no client_secret");
+        return res.status(500).json({ error: GENERIC_ERROR });
       }
       return res.status(200).json({
         clientSecret: session.client_secret,
@@ -112,9 +115,7 @@ function makeHandler(StripeCtor, { report = reportError } = {}) {
         platform: edition,
         userAgent: req.headers && req.headers["user-agent"],
       })).catch(() => {});
-      return res.status(500).json({
-        error: "Checkout couldn't start. Please try again in a moment.",
-      });
+      return res.status(500).json({ error: GENERIC_ERROR });
     }
   };
 }
