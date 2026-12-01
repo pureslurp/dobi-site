@@ -1,4 +1,3 @@
-const Stripe = require("stripe");
 const {
   shippingZoneFromZip,
   buildShippingOptionsForZone,
@@ -72,116 +71,121 @@ function normalizeShippingDetailsForStripe(shippingDetails) {
   };
 }
 
-module.exports = async function handler(req, res) {
-  res.setHeader("Content-Type", "application/json");
+function makeHandler(StripeCtor) {
+  return async function handler(req, res) {
+    res.setHeader("Content-Type", "application/json");
 
-  if (req.method === "OPTIONS") {
-    res.setHeader("Access-Control-Allow-Origin", "*");
-    res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
-    res.setHeader("Access-Control-Allow-Headers", "Content-Type");
-    return res.status(204).end();
-  }
+    if (req.method === "OPTIONS") {
+      res.setHeader("Access-Control-Allow-Origin", "*");
+      res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type");
+      return res.status(204).end();
+    }
 
-  if (req.method !== "POST") {
-    return res.status(405).json({ ok: false, error: "Method not allowed" });
-  }
+    if (req.method !== "POST") {
+      return res.status(405).json({ ok: false, error: "Method not allowed" });
+    }
 
-  const secret = process.env.STRIPE_SECRET_KEY;
-  if (!secret || !secret.startsWith("sk_")) {
-    return res.status(500).json({
-      ok: false,
-      error: "Stripe is not configured. Set STRIPE_SECRET_KEY in Vercel.",
-    });
-  }
+    const secret = process.env.STRIPE_SECRET_KEY;
+    if (!secret || !secret.startsWith("sk_")) {
+      return res.status(500).json({
+        ok: false,
+        error: "Stripe is not configured. Set STRIPE_SECRET_KEY in Vercel.",
+      });
+    }
 
-  const body = parseBody(req);
-  if (!body) {
-    return res.status(400).json({ ok: false, error: "Invalid JSON body" });
-  }
+    const body = parseBody(req);
+    if (!body) {
+      return res.status(400).json({ ok: false, error: "Invalid JSON body" });
+    }
 
-  const sessionId =
-    body.checkout_session_id ||
-    body.checkoutSessionId ||
-    body.checkout_sessionId;
+    const sessionId =
+      body.checkout_session_id ||
+      body.checkoutSessionId ||
+      body.checkout_sessionId;
 
-  if (
-    !sessionId ||
-    typeof sessionId !== "string" ||
-    !sessionId.startsWith("cs_")
-  ) {
-    return res.status(400).json({
-      ok: false,
-      error: UPDATE_FAIL_MSG,
-    });
-  }
+    if (
+      !sessionId ||
+      typeof sessionId !== "string" ||
+      !sessionId.startsWith("cs_")
+    ) {
+      return res.status(400).json({
+        ok: false,
+        error: UPDATE_FAIL_MSG,
+      });
+    }
 
-  const shippingDetails =
-    body.shipping_details || body.shippingDetails;
+    const shippingDetails =
+      body.shipping_details || body.shippingDetails;
 
-  if (!shippingDetails || typeof shippingDetails !== "object") {
-    return res.status(400).json({ ok: false, error: ZIP_MSG });
-  }
+    if (!shippingDetails || typeof shippingDetails !== "object") {
+      return res.status(400).json({ ok: false, error: ZIP_MSG });
+    }
 
-  const country = countryFromShipping(shippingDetails);
-  if (country && country !== "US") {
-    return res.status(400).json({ ok: false, error: US_MSG });
-  }
+    const country = countryFromShipping(shippingDetails);
+    if (country && country !== "US") {
+      return res.status(400).json({ ok: false, error: US_MSG });
+    }
 
-  const postal = postalCodeFromShipping(shippingDetails);
-  if (!postal || postal.length !== 5) {
-    return res.status(400).json({ ok: false, error: ZIP_MSG });
-  }
+    const postal = postalCodeFromShipping(shippingDetails);
+    if (!postal || postal.length !== 5) {
+      return res.status(400).json({ ok: false, error: ZIP_MSG });
+    }
 
-  let zone;
-  try {
-    zone = shippingZoneFromZip(postal);
-  } catch (e) {
-    const msg = e && e.message ? e.message : ZIP_MSG;
-    return res.status(400).json({ ok: false, error: msg });
-  }
+    let zone;
+    try {
+      zone = shippingZoneFromZip(postal);
+    } catch (e) {
+      const msg = e && e.message ? e.message : ZIP_MSG;
+      return res.status(400).json({ ok: false, error: msg });
+    }
 
-  const shippingOptions = buildShippingOptionsForZone(zone);
-  const stripe = new Stripe(secret, {
-    apiVersion: "2026-03-25.dahlia",
-  });
-
-  try {
-    const existing = await stripe.checkout.sessions.retrieve(sessionId);
-    const metadata = {
-      ...(existing.metadata && typeof existing.metadata === "object"
-        ? existing.metadata
-        : {}),
-      quoted_zip: postal,
-      shipping_zone: String(zone),
-    };
-
-    await stripe.checkout.sessions.update(sessionId, {
-      shipping_options: shippingOptions,
-      metadata,
+    const shippingOptions = buildShippingOptionsForZone(zone);
+    const stripe = new StripeCtor(secret, {
+      apiVersion: "2026-03-25.dahlia",
     });
 
-    return res.status(200).json({ ok: true });
-  } catch (err) {
-    console.error(
-      "update-checkout-shipping: Stripe error -",
-      err && err.message,
-      "code:",
-      err && err.code,
-      "type:",
-      err && err.type
-    );
+    try {
+      const existing = await stripe.checkout.sessions.retrieve(sessionId);
+      const metadata = {
+        ...(existing.metadata && typeof existing.metadata === "object"
+          ? existing.metadata
+          : {}),
+        quoted_zip: postal,
+        shipping_zone: String(zone),
+      };
+
+      await stripe.checkout.sessions.update(sessionId, {
+        shipping_options: shippingOptions,
+        metadata,
+      });
+
+      return res.status(200).json({ ok: true });
+    } catch (err) {
+      console.error(
+        "update-checkout-shipping: Stripe error -",
+        err && err.message,
+        "code:",
+        err && err.code,
+        "type:",
+        err && err.type
+      );
     
-    reportError({
-      endpoint: "update-checkout-shipping",
-      stripeError: err,
-      userAgent: req.headers["user-agent"],
-      additionalInfo: {
-        session_id: sessionId,
-        postal_code: postal,
-        zone: String(zone),
-      },
-    }).catch(() => {});
+      reportError({
+        endpoint: "update-checkout-shipping",
+        stripeError: err,
+        userAgent: req.headers["user-agent"],
+        additionalInfo: {
+          session_id: sessionId,
+          postal_code: postal,
+          zone: String(zone),
+        },
+      }).catch(() => {});
     
-    return res.status(500).json({ ok: false, error: UPDATE_FAIL_MSG });
-  }
-};
+      return res.status(500).json({ ok: false, error: UPDATE_FAIL_MSG });
+    }
+  };
+}
+
+module.exports = makeHandler(require("stripe"));
+module.exports.makeHandler = makeHandler;
