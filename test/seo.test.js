@@ -73,8 +73,8 @@ test("home JSON-LD uses the standard prices and skips ratings", () => {
   const ssd = graph.find((node) => node["@type"] === "Product");
   assert.deepStrictEqual(os.offers.map((offer) => offer.price), ["69", "69"]);
   assert.strictEqual(ssd.offers.price, "199");
-  assert.strictEqual(os.offers[0].url, "https://dobisurvival.gumroad.com/l/dobi-mac");
-  assert.strictEqual(os.offers[1].url, "https://dobisurvival.gumroad.com/l/dobi-windows");
+  assert.strictEqual(os.offers[0].url, "https://www.dobi-survival.com/checkout?edition=mac");
+  assert.strictEqual(os.offers[1].url, "https://www.dobi-survival.com/checkout?edition=windows");
 });
 
 test("FAQPage text matches the visible questions and answers", () => {
