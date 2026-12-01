@@ -32,6 +32,7 @@
 <link rel="stylesheet" href="static/style.css?v=blaze4">
 <script src="static/site.js?v=blaze2" defer></script>
 <script src="static/black-friday.js?v=2" defer></script>
+<script src="static/checkout-country.js?v=1"></script>
 <style>
   .checkout-embed-mount {
     background: #23211F;
@@ -307,15 +308,12 @@
     el.hidden = !text;
   }
 
-  function countryAllowed(value) {
-    var country = billingCountry(value);
-    return !(allowedCountries && country && allowedCountries.indexOf(country) === -1);
-  }
+  var CountryLib = window.DobiCheckoutCountry || null;
+  var lastFormValue = null;
 
-  function billingCountry(value) {
-    var b = value && value.billingAddress;
-    var addr = b && (b.address || b);
-    return addr && addr.country ? String(addr.country).trim().toUpperCase() : null;
+  function countryAllowed(value) {
+    if (!CountryLib) return true; // fail open; the server refuses non-US keys
+    return CountryLib.countryAllowed(CountryLib.countryFrom(value), allowedCountries);
   }
   var checkoutInstance = null;
   var checkoutFormInstance = null;
@@ -465,6 +463,7 @@
         }
         
         checkoutForm.on("change", function (event) {
+          if (event && event.value) lastFormValue = event.value;
           if (edition) {
             // digital: no shipping quote; clear the US-only note once fixed
             if (countryAllowed(event.value)) setInlineMessage("");
@@ -497,12 +496,21 @@
         checkoutForm.on("confirm", function (event) {
           if (edition) {
             // Expected case, not an error: inline note, form stays, no report.
-            if (!countryAllowed(event.value)) {
-              setInlineMessage("Digital editions are only available with a US billing address right now. Please use a US billing address to continue.");
-              return;
-            }
-            setInlineMessage("");
-            proceedWithConfirm();
+            // The confirm event has no billingAddress: ask the form, then fall back.
+            // Any lookup failure fails open (the server refuses non-US keys).
+            var lookup = CountryLib ? CountryLib.resolveBillingCountry({
+              form: checkoutForm,
+              lastValue: lastFormValue,
+              loadActions: function () { return checkout.loadActions(); },
+            }) : Promise.resolve(null);
+            lookup.catch(function () { return null; }).then(function (country) {
+              if (CountryLib && !CountryLib.countryAllowed(country, allowedCountries)) {
+                setInlineMessage("Digital editions are only available with a US billing address right now. Please use a US billing address to continue.");
+                return;
+              }
+              setInlineMessage("");
+              proceedWithConfirm();
+            });
             return;
           }
           var shippingAddress = event.value && event.value.shippingAddress;

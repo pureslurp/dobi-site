@@ -576,3 +576,91 @@ describe("Vercel Hobby function limit", () => {
     assert.ok(fns.length <= 12, `${fns.length} functions: ${fns.map((f) => path.relative(root, f)).join(", ")}`);
   });
 });
+
+// ------------------------------------------------- billing country on confirm
+describe("checkout billing country lookup (static/checkout-country.js)", () => {
+  const { countryFrom, resolveBillingCountry, countryAllowed } = require("../static/checkout-country");
+  const ca = { billingAddress: { name: "A", address: { country: "ca", line1: "1 Main" } } };
+  const us = { billingAddress: { address: { country: "US" } } };
+  const actionsWith = (billingAddress) => () => Promise.resolve({ type: "success", actions: { getSession: () => ({ billingAddress }) } });
+
+  test("countryFrom reads value.billingAddress.address.country and tolerates junk", () => {
+    assert.strictEqual(countryFrom(ca), "CA");
+    assert.strictEqual(countryFrom({ address: { country: "us " } }), "US");
+    assert.strictEqual(countryFrom({ billingAddress: null }), null);
+    assert.strictEqual(countryFrom({ billingAddress: { address: { country: "" } } }), null);
+    assert.strictEqual(countryFrom({ billingAddress: { address: { country: 7 } } }), null);
+    assert.strictEqual(countryFrom(undefined), null);
+  });
+
+  test("form.getValue() wins (sync or async)", async () => {
+    assert.strictEqual(await resolveBillingCountry({ form: { getValue: () => Promise.resolve(ca) }, lastValue: us }), "CA");
+    assert.strictEqual(await resolveBillingCountry({ form: { getValue: () => ca }, lastValue: us }), "CA");
+  });
+
+  test("falls back to the last change value, then getSession().billingAddress", async () => {
+    const noBilling = { form: { getValue: async () => ({ email: "x@y.z" }) } };
+    assert.strictEqual(await resolveBillingCountry({ ...noBilling, lastValue: ca, loadActions: actionsWith({ address: { country: "US" } }) }), "CA");
+    assert.strictEqual(await resolveBillingCountry({ ...noBilling, lastValue: { email: "x" }, loadActions: actionsWith({ address: { country: "DE" } }) }), "DE");
+  });
+
+  test("errors anywhere resolve to null (fail open), never reject", async () => {
+    const boom = () => { throw new Error("x"); };
+    assert.strictEqual(await resolveBillingCountry({ form: { getValue: boom }, loadActions: boom }), null);
+    assert.strictEqual(await resolveBillingCountry({ form: { getValue: () => Promise.reject(new Error("x")) },
+      loadActions: () => Promise.reject(new Error("y")) }), null);
+    assert.strictEqual(await resolveBillingCountry({ loadActions: () => Promise.resolve({ type: "error", error: {} }) }), null);
+    assert.strictEqual(await resolveBillingCountry({ loadActions: () => Promise.resolve({ type: "success", actions: { getSession: boom } }) }), null);
+    assert.strictEqual(await resolveBillingCountry(), null);
+  });
+
+  test("countryAllowed blocks only a known, disallowed country", () => {
+    assert.strictEqual(countryAllowed("CA", ["US"]), false);
+    assert.strictEqual(countryAllowed("US", ["US"]), true);
+    assert.strictEqual(countryAllowed(null, ["US"]), true);
+    assert.strictEqual(countryAllowed("CA", null), true);
+    assert.strictEqual(countryAllowed("CA", []), true);
+  });
+
+  test("checkout.html loads the helper and resolves the country on confirm", () => {
+    const html = fs.readFileSync(path.join(__dirname, "..", "checkout.html"), "utf8");
+    assert.match(html, /<script src="static\/checkout-country\.js\?v=\d+"><\/script>/);
+    const start = html.indexOf('checkoutForm.on("confirm"');
+    const block = html.slice(start, html.indexOf("var shippingAddress", start));
+    assert.match(block, /resolveBillingCountry\(\{\s*form: checkoutForm,\s*lastValue: lastFormValue,/);
+    assert.match(block, /checkout\.loadActions\(\)/);
+    assert.doesNotMatch(block, /countryAllowed\(event\.value\)/);
+    assert.match(html, /if \(event && event\.value\) lastFormValue = event\.value;/);
+  });
+});
+
+describe("order-success.html copy", () => {
+  const html = fs.readFileSync(path.join(__dirname, "..", "order-success.html"), "utf8");
+  test("digital orders see key + Stripe receipt as separate emails, no SSD shipping text", () => {
+    const digital = html.match(/<p class="confirm-detail" id="confirm-digital" hidden>([\s\S]*?)<\/p>/);
+    assert.ok(digital);
+    assert.match(digital[1], /two separate emails/);
+    assert.match(digital[1], /license key and download link/);
+    assert.match(digital[1], /receipt from Stripe/);
+    assert.doesNotMatch(digital[1], /ship|business days|SSD/);
+    const ssd = html.match(/<p class="confirm-detail" id="confirm-ssd">([\s\S]*?)<\/p>/);
+    assert.ok(ssd && /5&ndash;7 business days/.test(ssd[1]));
+    assert.match(html, /type=digital[\s\S]*confirm-ssd"\)\.hidden = true;[\s\S]*confirm-digital"\)\.hidden = false;/);
+  });
+
+  test("the type=digital toggle swaps the paragraphs", () => {
+    const script = html.match(/<script>\s*(\(function \(\) \{\s*if \(!\/\(\?:\^\|\[\?&\]\)type=digital[\s\S]*?\}\)\(\);)\s*<\/script>/);
+    assert.ok(script, "toggle script");
+    const run = (search) => {
+      const els = { "confirm-ssd": { hidden: false }, "confirm-digital": { hidden: true } };
+      new Function("window", "document", script[1])({ location: { search } }, { getElementById: (id) => els[id] });
+      return els;
+    };
+    let els = run("?session_id=cs_test_1&type=digital");
+    assert.deepStrictEqual([els["confirm-ssd"].hidden, els["confirm-digital"].hidden], [true, false]);
+    els = run("?session_id=cs_test_1");
+    assert.deepStrictEqual([els["confirm-ssd"].hidden, els["confirm-digital"].hidden], [false, true]);
+    els = run("?type=digitalx");
+    assert.deepStrictEqual([els["confirm-ssd"].hidden, els["confirm-digital"].hidden], [false, true]);
+  });
+});
