@@ -192,8 +192,11 @@ describe("Stripe Integration Tests", () => {
           const lineItems = session.line_items?.data;
           assert.ok(lineItems && lineItems.length > 0, "should have line items");
 
+          // Stripe Tax: line item amount_total includes item tax; shipping tax
+          // is in shipping_cost. Tax stays 0 until the form supplies an address.
           const productAmount = lineItems[0]?.amount_total || 0;
-          const expectedTotal = productAmount + cost;
+          const shippingTax = session.shipping_cost?.amount_tax || 0;
+          const expectedTotal = productAmount + cost + shippingTax;
           assert.strictEqual(
             session.amount_total,
             expectedTotal,
