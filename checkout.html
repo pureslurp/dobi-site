@@ -32,6 +32,7 @@
 <link rel="stylesheet" href="static/style.css?v=blaze4">
 <script src="static/site.js?v=blaze2" defer></script>
 <script src="static/black-friday.js?v=2" defer></script>
+<script src="static/checkout-country.js?v=2"></script>
 <style>
   .checkout-embed-mount {
     background: #23211F;
@@ -117,8 +118,9 @@
   <div id="checkout-embed-wrap" class="checkout-embed-wrap" hidden>
     <div class="checkout-page-head">
       <h1 class="section-title">DoBi <span class="highlight">Checkout</span></h1>
-      <p class="section-subtitle">Enter your shipping address. Ground shipping is calculated from your ZIP code.</p>
+      <p class="section-subtitle" id="checkout-subtitle">Enter your shipping address. Ground shipping is calculated from your ZIP code.</p>
     </div>
+    <p id="checkout-inline-message" class="checkout-lead" role="alert" style="color: var(--danger)" hidden></p>
     <div id="checkout" class="checkout-embed-mount"></div>
   </div>
 </main>
@@ -153,6 +155,14 @@
     return null;
   }
 
+  // Digital editions (?edition=mac|mac-ssd|windows|windows-ssd): no shipping,
+  // license key + download link by email. Server: /api/create-digital-session.
+  var DIGITAL_EDITIONS = ["mac", "mac-ssd", "windows", "windows-ssd"];
+  function parseEdition() {
+    var q = new URLSearchParams(window.location.search).get("edition");
+    return DIGITAL_EDITIONS.indexOf(q) !== -1 ? q : null;
+  }
+
   function showEl(id, on) {
     var el = document.getElementById(id);
     if (el) el.hidden = !on;
@@ -181,6 +191,7 @@
           error: String(error),
           context: context,
           platform: platform,
+          edition: edition,
         }),
       }).catch(function () {});
     } catch (e) {}
@@ -244,16 +255,19 @@
   }
 
   function fetchClientSecret(platform) {
-    return fetch("/api/create-embedded-session", {
+    var url = edition ? "/api/create-digital-session" : "/api/create-embedded-session";
+    var payload = edition ? { edition: edition } : { platform: platform };
+    return fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ platform: platform }),
+      body: JSON.stringify(payload),
     }).then(function (res) {
       return res.json().then(function (data) {
         if (!res.ok || !data.clientSecret) {
           var err = (data && data.error) || "Checkout couldn't start. Please try again in a moment.";
           throw new Error(err);
         }
+        if (Array.isArray(data.allowedCountries)) allowedCountries = data.allowedCountries;
         return data.clientSecret;
       });
     });
@@ -284,6 +298,23 @@
   }
 
   var platform = parsePlatform();
+  var edition = parseEdition();
+  var allowedCountries = null;
+
+  function setInlineMessage(text) {
+    var el = document.getElementById("checkout-inline-message");
+    if (!el) return;
+    el.textContent = text || "";
+    el.hidden = !text;
+  }
+
+  var CountryLib = window.DobiCheckoutCountry || null;
+  var lastFormValue = null;
+
+  function countryAllowed(value) {
+    if (!CountryLib) return true; // fail open; the server refuses non-US keys
+    return CountryLib.countryAllowed(CountryLib.countryFrom(value), allowedCountries);
+  }
   var checkoutInstance = null;
   var checkoutFormInstance = null;
   var lastQuotedAddressKey = null;
@@ -329,9 +360,13 @@
   }
 
   function bootstrap() {
-    if (!platform) {
+    if (!platform && !edition) {
       showBadPlatform();
       return;
+    }
+    if (edition) {
+      var sub = document.getElementById("checkout-subtitle");
+      if (sub) sub.textContent = "Digital download. Your license key and download link arrive by email right after payment. Sales tax is calculated from your billing address.";
     }
 
     showLoading();
@@ -428,6 +463,12 @@
         }
         
         checkoutForm.on("change", function (event) {
+          if (event && event.value) lastFormValue = event.value;
+          if (edition) {
+            // digital: no shipping quote; clear the US-only note once fixed
+            if (countryAllowed(event.value)) setInlineMessage("");
+            return;
+          }
           var value = event.value;
           var status = event.status;
           
@@ -453,6 +494,26 @@
         });
         
         checkoutForm.on("confirm", function (event) {
+          if (edition) {
+            // Expected case, not an error: inline note, form stays, no report.
+            // The confirm event has no billingAddress: ask the form, then fall back.
+            // Any lookup failure fails open (the server refuses non-US keys).
+            var lookup = CountryLib ? CountryLib.resolveBillingCountry({
+              form: checkoutForm,
+              lastValue: lastFormValue,
+              loadActions: function () { return checkout.loadActions(); },
+            }) : Promise.resolve(null);
+            // Return the promise: Stripe keeps Pay spinning until it settles, and a
+            // rejectConfirm() result re-enables the button and fields with no charge.
+            return lookup.catch(function () { return null; }).then(function (country) {
+              if (CountryLib && !CountryLib.countryAllowed(country, allowedCountries)) {
+                setInlineMessage("Digital editions are only available with a US billing address right now. Please use a US billing address to continue.");
+                return CountryLib.rejectConfirm(event);
+              }
+              setInlineMessage("");
+              return proceedWithConfirm();
+            });
+          }
           var shippingAddress = event.value && event.value.shippingAddress;
           var currentKey = makeAddressKey(shippingAddress);
           
@@ -516,7 +577,7 @@
           proceedWithConfirm();
           
           function proceedWithConfirm() {
-            checkout.loadActions().then(function (loadActionsResult) {
+            return checkout.loadActions().then(function (loadActionsResult) {
               if (loadActionsResult.type === "error") {
                 console.error("Failed to load actions for confirm:", loadActionsResult.error);
                 var errorMsg = loadActionsResult.error && loadActionsResult.error.message ? loadActionsResult.error.message : "Payment confirmation failed. Please try again.";
@@ -526,7 +587,7 @@
               }
               
               var actions = loadActionsResult.actions;
-              actions.confirm({ formConfirmEvent: event }).catch(function (err) {
+              return actions.confirm({ formConfirmEvent: event }).catch(function (err) {
                 console.error("Payment confirmation error:", err);
                 var errorMsg = err && err.message ? err.message : "Payment confirmation failed. Please try again.";
                 reportClientError(errorMsg, "confirm");
@@ -579,7 +640,7 @@
   }
 
   document.addEventListener("DOMContentLoaded", function () {
-    if (!platform) {
+    if (!platform && !edition) {
       showBadPlatform();
       return;
     }

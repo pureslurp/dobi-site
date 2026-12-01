@@ -85,12 +85,23 @@
   <div class="confirm-icon"><svg class="ic" aria-hidden="true"><use href="#i-check"/></svg></div>
   <h1>Order <span class="highlight">confirmed!</span></h1>
   <p class="tagline">Thank you for your purchase.</p>
-  <p class="confirm-detail">
-    Your order has been placed! If you ordered <strong>DoBi&nbsp;OS</strong>, check your email for the download link.
-    If you ordered a <strong>DoBi SSD</strong>, we'll hand-prepare your unit and ship it within
+  <p class="confirm-detail" id="confirm-ssd">
+    Your order has been placed! We'll hand-prepare your <strong>DoBi SSD</strong> and ship it within
     <strong>5&ndash;7 business days</strong> from Michigan, USA.
     A confirmation email with your receipt has been sent to your inbox.
   </p>
+  <p class="confirm-detail" id="confirm-digital" hidden>
+    Your order has been placed! You'll get <strong>two separate emails</strong>: one from DoBi Support with your
+    license key and download link, and your payment receipt from Stripe. Check spam if you don't see them.
+    If the download link expires, reply to the license key email for a fresh one.
+  </p>
+  <script>
+  (function () {
+    if (!/(?:^|[?&])type=digital(?:&|$)/.test(window.location.search)) return;
+    document.getElementById("confirm-ssd").hidden = true;
+    document.getElementById("confirm-digital").hidden = false;
+  })();
+  </script>
   <p class="confirm-detail prose">
     Questions about your order? <a href="contact.html">Contact us</a> anytime.
   </p>
