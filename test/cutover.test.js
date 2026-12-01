@@ -22,12 +22,11 @@ test("homepage digital buy buttons go to Stripe checkout with the four edition s
   for (const h of hrefs) assert.ok(editions.includes(h.split("=")[1]), h);
 });
 
-test("no page links to Gumroad except the refund note for past Gumroad buyers", () => {
+test("no page mentions Gumroad", () => {
   for (const f of pages) {
     const src = read(f);
-    assert.doesNotMatch(src, /gumroad\.com/i, f);
+    assert.doesNotMatch(src, /gumroad/i, f);
   }
-  assert.match(read("refund.html"), /bought DoBi OS on Gumroad/);
 });
 
 test("Black Friday has ended: no sale script, no $49, no offer codes", () => {
