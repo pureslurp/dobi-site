@@ -91,6 +91,16 @@ test("FAQPage text matches the visible questions and answers", () => {
   });
 });
 
+test("robots.txt points crawlers at the sitemap", () => {
+  const robots = read("robots.txt").trim();
+  assert.strictEqual(robots, [
+    "User-agent: *",
+    "Allow: /",
+    "",
+    "Sitemap: https://www.dobi-survival.com/sitemap.xml"
+  ].join("\n"));
+});
+
 test("sitemap lists the clean indexable URLs and drops checkout", () => {
   const xml = read("sitemap.xml");
   for (const loc of ["https://www.dobi-survival.com/", "https://www.dobi-survival.com/faq", "https://www.dobi-survival.com/contact", "https://www.dobi-survival.com/about", "https://www.dobi-survival.com/privacy", "https://www.dobi-survival.com/refund"]) {
