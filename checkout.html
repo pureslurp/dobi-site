@@ -32,7 +32,7 @@
 <link rel="stylesheet" href="static/style.css?v=blaze4">
 <script src="static/site.js?v=blaze2" defer></script>
 <script src="static/black-friday.js?v=2" defer></script>
-<script src="static/checkout-country.js?v=1"></script>
+<script src="static/checkout-country.js?v=2"></script>
 <style>
   .checkout-embed-mount {
     background: #23211F;
@@ -503,15 +503,16 @@
               lastValue: lastFormValue,
               loadActions: function () { return checkout.loadActions(); },
             }) : Promise.resolve(null);
-            lookup.catch(function () { return null; }).then(function (country) {
+            // Return the promise: Stripe keeps Pay spinning until it settles, and a
+            // rejectConfirm() result re-enables the button and fields with no charge.
+            return lookup.catch(function () { return null; }).then(function (country) {
               if (CountryLib && !CountryLib.countryAllowed(country, allowedCountries)) {
                 setInlineMessage("Digital editions are only available with a US billing address right now. Please use a US billing address to continue.");
-                return;
+                return CountryLib.rejectConfirm(event);
               }
               setInlineMessage("");
-              proceedWithConfirm();
+              return proceedWithConfirm();
             });
-            return;
           }
           var shippingAddress = event.value && event.value.shippingAddress;
           var currentKey = makeAddressKey(shippingAddress);
@@ -576,7 +577,7 @@
           proceedWithConfirm();
           
           function proceedWithConfirm() {
-            checkout.loadActions().then(function (loadActionsResult) {
+            return checkout.loadActions().then(function (loadActionsResult) {
               if (loadActionsResult.type === "error") {
                 console.error("Failed to load actions for confirm:", loadActionsResult.error);
                 var errorMsg = loadActionsResult.error && loadActionsResult.error.message ? loadActionsResult.error.message : "Payment confirmation failed. Please try again.";
@@ -586,7 +587,7 @@
               }
               
               var actions = loadActionsResult.actions;
-              actions.confirm({ formConfirmEvent: event }).catch(function (err) {
+              return actions.confirm({ formConfirmEvent: event }).catch(function (err) {
                 console.error("Payment confirmation error:", err);
                 var errorMsg = err && err.message ? err.message : "Payment confirmation failed. Please try again.";
                 reportClientError(errorMsg, "confirm");

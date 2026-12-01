@@ -634,6 +634,44 @@ describe("checkout billing country lookup (static/checkout-country.js)", () => {
   });
 });
 
+describe("US-only block hands the form back (no stuck Pay spinner)", () => {
+  const { rejectConfirm } = require("../static/checkout-country");
+  // Mirrors stripe.js (dahlia) checkout-form confirm wrapper: it awaits the
+  // handler's return value and resets the Pay button + fields to editable when
+  // that value is {type: "checkout-form-confirm-result", status: "rejected"|"cancelled"}.
+  const stripeResetsForm = async (handlerResult) => {
+    const r = await Promise.resolve(handlerResult);
+    return !!(r && typeof r === "object" && r.type === "checkout-form-confirm-result" &&
+      (r.status === "rejected" || r.status === "cancelled"));
+  };
+
+  test("rejectConfirm returns the reset result for a Pay-button event", async () => {
+    const ev = { source: "checkout-form-pay-button", paymentMethodType: "card" };
+    assert.deepStrictEqual(rejectConfirm(ev), { type: "checkout-form-confirm-result", status: "rejected" });
+    assert.strictEqual(await stripeResetsForm(Promise.resolve(rejectConfirm(ev))), true);
+    assert.strictEqual(await stripeResetsForm(undefined), false); // old code: spinner stuck
+  });
+
+  test("wallet (ECE) events also get paymentFailed(), and a throwing one is tolerated", () => {
+    const calls = [];
+    rejectConfirm({ source: "checkout-form-ece", paymentFailed: (o) => calls.push(o) });
+    assert.deepStrictEqual(calls, [{ reason: "fail" }]);
+    assert.doesNotThrow(() => rejectConfirm({ paymentFailed: () => { throw new Error("x"); } }));
+    assert.doesNotThrow(() => rejectConfirm(undefined));
+  });
+
+  test("checkout.html returns the confirm promise and rejects on a blocked country", () => {
+    const html = fs.readFileSync(path.join(__dirname, "..", "checkout.html"), "utf8");
+    const start = html.indexOf('checkoutForm.on("confirm"');
+    const block = html.slice(start, html.indexOf("var shippingAddress", start));
+    assert.match(block, /return lookup\.catch\(/);
+    assert.match(block, /setInlineMessage\("Digital editions[^"]*"\);\s*return CountryLib\.rejectConfirm\(event\);/);
+    assert.match(block, /return proceedWithConfirm\(\);/);
+    assert.match(html, /function proceedWithConfirm\(\) \{\s*return checkout\.loadActions\(\)/);
+    assert.match(html, /return actions\.confirm\(\{ formConfirmEvent: event \}\)/);
+  });
+});
+
 describe("order-success.html copy", () => {
   const html = fs.readFileSync(path.join(__dirname, "..", "order-success.html"), "utf8");
   test("digital orders see key + Stripe receipt as separate emails, no SSD shipping text", () => {

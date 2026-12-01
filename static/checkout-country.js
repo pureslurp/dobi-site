@@ -65,5 +65,25 @@
     return !(allowed && allowed.length && country && allowed.indexOf(country) === -1);
   }
 
-  return { countryFrom: countryFrom, resolveBillingCountry: resolveBillingCountry, countryAllowed: countryAllowed };
+  // Ends a form "confirm" WITHOUT paying and hands the form back to the buyer.
+  // The Pay button disables itself and locks the fields until the confirm
+  // handler settles. stripe.js (dahlia, ui_mode "form") resets that state when
+  // the handler's returned value (or promise) is this object: it sets the
+  // confirm status to "failed", which clears the spinner and unlocks the
+  // fields. Wallet (ECE) events also get their documented paymentFailed().
+  function rejectConfirm(event) {
+    try {
+      if (event && typeof event.paymentFailed === "function") event.paymentFailed({ reason: "fail" });
+    } catch (e) {
+      /* ignore */
+    }
+    return { type: "checkout-form-confirm-result", status: "rejected" };
+  }
+
+  return {
+    countryFrom: countryFrom,
+    resolveBillingCountry: resolveBillingCountry,
+    countryAllowed: countryAllowed,
+    rejectConfirm: rejectConfirm
+  };
 });
