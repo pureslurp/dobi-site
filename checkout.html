@@ -162,6 +162,12 @@
     return DIGITAL_EDITIONS.indexOf(q) !== -1 ? q : null;
   }
 
+  // Private friend-code link (?code=). The server decides whether it applies.
+  function parseFriendCode() {
+    var q = new URLSearchParams(window.location.search).get("code");
+    return typeof q === "string" ? q : "";
+  }
+
   function showEl(id, on) {
     var el = document.getElementById(id);
     if (el) el.hidden = !on;
@@ -256,6 +262,8 @@
   function fetchClientSecret(platform) {
     var url = edition ? "/api/create-digital-session" : "/api/create-embedded-session";
     var payload = edition ? { edition: edition } : { platform: platform };
+    // Digital editions only. The physical SSD endpoint ignores a code.
+    if (edition && friendCode) payload.code = friendCode;
     return fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -298,6 +306,7 @@
 
   var platform = parsePlatform();
   var edition = parseEdition();
+  var friendCode = parseFriendCode();
   var allowedCountries = null;
 
   function setInlineMessage(text) {
@@ -497,6 +506,9 @@
             // Expected case, not an error: inline note, form stays, no report.
             // The confirm event has no billingAddress: ask the form, then fall back.
             // Any lookup failure fails open (the server refuses non-US keys).
+            // A $0 friend-code total uses this same check and confirm. Billing
+            // address is still required, so the country is here to read, and
+            // Stripe may skip the card (no_payment_required).
             var lookup = CountryLib ? CountryLib.resolveBillingCountry({
               form: checkoutForm,
               lastValue: lastFormValue,

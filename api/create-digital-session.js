@@ -1,12 +1,16 @@
 /**
- * POST /api/create-digital-session {edition}
+ * POST /api/create-digital-session {edition, code?}
  * Stripe Checkout Session for a $69 digital edition (no shipping). The key
  * and download link are emailed by the PythonAnywhere webhook
  * (/stripe-license) on checkout.session.completed.
  *
+ * Optional `code` comes from a private link (?code=). A usable promotion
+ * code is attached as a discount. Anything else checks out at the normal
+ * price: the response never says whether the code exists.
+ *
  * Returns 404 in Production unless DIGITAL_CHECKOUT_ENABLED=1.
  * The SSD (hardware) checkout is api/create-embedded-session.js; this file
- * never calls it.
+ * never calls it and never prices that product.
  */
 const { baseUrl } = require("./lib/base-url");
 const { reportError } = require("./lib/error-reporter");
@@ -23,6 +27,11 @@ const {
 const API_VERSION = "2026-03-25.dahlia";
 // Shown to buyers; config details go to the server log only.
 const GENERIC_ERROR = "Checkout couldn't start. Please try again in a moment.";
+// One line, no code and no Stripe message (those can echo the code).
+const PROMO_SKIPPED = "create-digital-session: promotion code not applied";
+// Stripe's own max is 500. Cap junk query strings before any lookup.
+// Allowed characters match Stripe: letters, digits, dashes.
+const PROMO_CODE_MAX_LEN = 40;
 
 function parseBody(req) {
   let body = req.body;
@@ -36,7 +45,76 @@ function parseBody(req) {
   return body || {};
 }
 
-function buildSessionParams(edition, priceId, origin) {
+function normalizePromoCode(raw) {
+  if (typeof raw !== "string") return null;
+  const code = raw.trim().toUpperCase();
+  if (!code || code.length > PROMO_CODE_MAX_LEN) return null;
+  if (!/^[A-Z0-9-]+$/.test(code)) return null;
+  return code;
+}
+
+function redemptionExhausted(obj) {
+  if (!obj || obj.max_redemptions == null) return false;
+  const max = Number(obj.max_redemptions);
+  if (!Number.isFinite(max)) return false;
+  const used = Number(obj.times_redeemed || 0);
+  return used >= max;
+}
+
+function promoExpired(promo) {
+  if (!promo || promo.expires_at == null) return false;
+  const sec = Number(promo.expires_at);
+  return Number.isFinite(sec) && sec * 1000 <= Date.now();
+}
+
+// Dahlia returns the coupon on promotion.coupon (id unless expanded).
+// Older responses put the coupon object on promo.coupon.
+function couponReference(promo) {
+  if (!promo || typeof promo !== "object") return null;
+  if (promo.coupon != null) return promo.coupon;
+  const promotion = promo.promotion;
+  if (promotion && promotion.coupon != null) return promotion.coupon;
+  return null;
+}
+
+async function loadCoupon(stripe, promo) {
+  const ref = couponReference(promo);
+  if (!ref) return null;
+  if (typeof ref === "object") return ref;
+  if (typeof ref !== "string") return null;
+  return stripe.coupons.retrieve(ref);
+}
+
+// Promotion code id to attach, or null to charge the normal price.
+// Never throws. Logs at most one generic line, with no code in it.
+async function resolvePromotionCodeId(stripe, raw) {
+  const provided = typeof raw === "string" && raw.trim() !== "";
+  const code = normalizePromoCode(raw);
+  if (!code) {
+    if (provided) console.error(PROMO_SKIPPED);
+    return null;
+  }
+  try {
+    const listed = await stripe.promotionCodes.list({ code, active: true, limit: 1 });
+    const promo = listed && Array.isArray(listed.data) ? listed.data[0] : null;
+    if (!promo || promo.active === false || typeof promo.id !== "string" || !promo.id
+      || redemptionExhausted(promo) || promoExpired(promo)) {
+      console.error(PROMO_SKIPPED);
+      return null;
+    }
+    const coupon = await loadCoupon(stripe, promo);
+    if (!coupon || coupon.valid !== true || redemptionExhausted(coupon)) {
+      console.error(PROMO_SKIPPED);
+      return null;
+    }
+    return { id: promo.id, percentOff: Number(coupon.percent_off) };
+  } catch (err) {
+    console.error(PROMO_SKIPPED);
+    return null;
+  }
+}
+
+function buildSessionParams(edition, priceId, origin, discount) {
   const cfg = EDITIONS[edition];
   const metadata = {
     edition,
@@ -44,19 +122,32 @@ function buildSessionParams(edition, priceId, origin) {
     product_line: PRODUCT_LINE,
     release: RELEASE,
   };
-  return {
+  // Billing address stays required even when a 100% code zeroes the total.
+  // Stripe then skips the card (no_payment_required) but still collects the
+  // country the fulfillment check reads. Tax runs on the discounted amount.
+  const params = {
     mode: "payment",
     ui_mode: "form",
     line_items: [{ price: priceId, quantity: 1 }],
     automatic_tax: { enabled: true },
     billing_address_collection: "required",
     customer_creation: "always",
-    allow_promotion_codes: ALLOW_PROMOTION_CODES,
     payment_method_types: ["card", "link"],
     payment_intent_data: { metadata },
     metadata,
     return_url: `${origin}/order-success.html?session_id={CHECKOUT_SESSION_ID}&type=digital`,
   };
+  // discounts and allow_promotion_codes cannot both be set. A session with
+  // no friend-code discount keeps the existing public code box.
+  if (discount && discount.id) {
+    params.discounts = [{ promotion_code: discount.id }];
+    // 100% off does not create a PaymentIntent. payment_intent_data on a
+    // zero total is rejected; the edition still rides on session metadata.
+    if (discount.percentOff === 100) delete params.payment_intent_data;
+  } else {
+    params.allow_promotion_codes = ALLOW_PROMOTION_CODES;
+  }
+  return params;
 }
 
 function makeHandler(StripeCtor, { report = reportError } = {}) {
@@ -95,8 +186,9 @@ function makeHandler(StripeCtor, { report = reportError } = {}) {
 
     const stripe = new StripeCtor(secret, { apiVersion: API_VERSION });
     try {
+      const discount = await resolvePromotionCodeId(stripe, body.code);
       const session = await stripe.checkout.sessions.create(
-        buildSessionParams(edition, priceId, baseUrl(req))
+        buildSessionParams(edition, priceId, baseUrl(req), discount)
       );
       if (!session.client_secret) {
         console.error("create-digital-session: session has no client_secret");

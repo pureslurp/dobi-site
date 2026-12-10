@@ -9,7 +9,9 @@
  *   billing address it can see. That is client-side only: nothing on the
  *   server rejects or logs non-US orders. A Stripe Radar rule would be the
  *   hard backstop.
- * - Promo codes: ALLOW_PROMOTION_CODES.
+ * - Promo codes: ALLOW_PROMOTION_CODES. Left on, so a checkout with no
+ *   friend-code discount still shows a code box. Friend-code links are
+ *   resolved in create-digital-session and do not change this flag.
  * - Download link lifetime: LINK_TTL_DAYS, the only place this site sets it
  *   (shown on the expired-link page). The links themselves are minted by the
  *   PA webhook, whose own LINK_TTL_DAYS must match. Presigned R2 URL lifetime: PRESIGN_TTL_SECONDS.
