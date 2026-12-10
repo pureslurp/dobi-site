@@ -74,6 +74,10 @@ function makeHandler(StripeCtor) {
       return res.status(400).json({ error: "Invalid platform" });
     }
 
+    // Physical $199 SSD. A friend code must not apply here, even if the
+    // client sends one. Do not read body.code and do not call
+    // promotionCodes.list. The four digital products are a different endpoint.
+
     const priceEnv = platform === "mac" ? "STRIPE_PRICE_SSD_MAC" : "STRIPE_PRICE_SSD_WINDOWS";
     const priceId = process.env[priceEnv];
     if (!priceId || !priceId.startsWith("price_")) {

@@ -47,8 +47,8 @@ function mockRes() {
   };
 }
 
-function fakeStripeCtor({ createResult, retrieveResult, retrieveError, disputes, disputesError } = {}) {
-  const calls = { ctor: [], create: [], retrieve: [], disputes: [] };
+function fakeStripeCtor({ createResult, retrieveResult, retrieveError, disputes, disputesError, promoList, promoError, coupons } = {}) {
+  const calls = { ctor: [], create: [], retrieve: [], disputes: [], promos: [], coupons: [] };
   class FakeStripe {
     constructor(key, opts) {
       calls.ctor.push({ key, opts });
@@ -62,6 +62,21 @@ function fakeStripeCtor({ createResult, retrieveResult, retrieveError, disputes,
           },
         },
       };
+      this.promotionCodes = {
+        list: async (params) => {
+          calls.promos.push(params);
+          if (promoError) throw promoError;
+          return promoList || { data: [] };
+        },
+      };
+      this.coupons = {
+        retrieve: async (id) => {
+          calls.coupons.push(id);
+          const table = coupons || {};
+          if (Object.prototype.hasOwnProperty.call(table, id)) return table[id];
+          throw Object.assign(new Error("missing coupon"), { code: "resource_missing" });
+        },
+      };
       this.disputes = {
         list: async (params) => {
           calls.disputes.push(params);
@@ -72,6 +87,29 @@ function fakeStripeCtor({ createResult, retrieveResult, retrieveError, disputes,
     }
   }
   return { FakeStripe, calls };
+}
+
+function withLog(fn) {
+  const logged = [];
+  const orig = console.error;
+  console.error = (...a) => { logged.push(a.join(" ")); };
+  return Promise.resolve()
+    .then(fn)
+    .finally(() => { console.error = orig; })
+    .then(() => logged);
+}
+
+const VALID_COUPON = { id: "coupon_ok", valid: true, percent_off: 100, max_redemptions: null, times_redeemed: 0 };
+
+function promoWithCoupon(coupon, extra) {
+  return Object.assign({
+    id: "promo_ok",
+    active: true,
+    times_redeemed: 0,
+    max_redemptions: null,
+    expires_at: null,
+    coupon: coupon,
+  }, extra || {});
 }
 
 function setDigitalEnv() {
@@ -93,7 +131,7 @@ describe("digital config", () => {
   });
   test("single config points", () => {
     assert.deepStrictEqual(config.ALLOWED_COUNTRIES, ["US"]);
-    assert.strictEqual(config.ALLOW_PROMOTION_CODES, true);
+    assert.strictEqual(config.ALLOW_PROMOTION_CODES, false);
     assert.strictEqual(config.LINK_TTL_DAYS, 30);
     assert.ok(config.PRESIGN_TTL_SECONDS <= 7 * 24 * 3600);
   });
@@ -159,7 +197,7 @@ describe("POST /api/create-digital-session", () => {
       assert.deepStrictEqual(p.automatic_tax, { enabled: true });
       assert.strictEqual(p.billing_address_collection, "required");
       assert.strictEqual(p.customer_creation, "always");
-      assert.strictEqual(p.allow_promotion_codes, true);
+      assert.strictEqual(p.allow_promotion_codes, false);
       assert.deepStrictEqual(p.payment_method_types, ["card", "link"]);
       assert.deepStrictEqual(p.metadata, meta);
       assert.deepStrictEqual(p.payment_intent_data, { metadata: meta });
@@ -167,11 +205,167 @@ describe("POST /api/create-digital-session", () => {
         "https://www.dobi.guide/order-success.html?session_id={CHECKOUT_SESSION_ID}&type=digital");
       assert.strictEqual(p.shipping_address_collection, undefined);
       assert.strictEqual(p.shipping_options, undefined);
+      assert.strictEqual(p.discounts, undefined);
       // Receipts are an account setting; nothing here may suppress them.
       assert.strictEqual(p.payment_intent_data.receipt_email, undefined);
       assert.strictEqual(JSON.stringify(p).includes("receipt"), false);
     });
   }
+
+  test("a missing code is unchanged and does not look up a promotion code", async () => {
+    setDigitalEnv();
+    const { FakeStripe, calls } = fakeStripeCtor();
+    const res = mockRes();
+    const logged = await withLog(() => digitalSession.makeHandler(FakeStripe)(
+      { method: "POST", body: { edition: "mac" }, headers: {} }, res));
+    assert.strictEqual(res.statusCode, 200);
+    assert.strictEqual(calls.promos.length, 0);
+    assert.strictEqual(calls.coupons.length, 0);
+    assert.strictEqual(calls.create[0].discounts, undefined);
+    assert.strictEqual(calls.create[0].allow_promotion_codes, false);
+    assert.strictEqual(calls.create[0].billing_address_collection, "required");
+    assert.deepStrictEqual(calls.create[0].automatic_tax, { enabled: true });
+    assert.ok(!logged.some((l) => l.includes("promotion code")));
+  });
+
+  async function sessionWithCode(body, stripeOpts) {
+    setDigitalEnv();
+    const { FakeStripe, calls } = fakeStripeCtor(stripeOpts);
+    const res = mockRes();
+    const logged = await withLog(() => digitalSession.makeHandler(FakeStripe)(
+      { method: "POST", body, headers: {} }, res));
+    return { res, calls, logged };
+  }
+
+  function assertFullPrice(p) {
+    assert.strictEqual(p.discounts, undefined);
+    assert.strictEqual(p.allow_promotion_codes, false);
+    assert.strictEqual(p.billing_address_collection, "required");
+    assert.deepStrictEqual(p.automatic_tax, { enabled: true });
+    assert.ok(p.payment_intent_data && p.payment_intent_data.metadata);
+  }
+
+  function assertDiscounted(p, promoId, { free = true } = {}) {
+    assert.deepStrictEqual(p.discounts, [{ promotion_code: promoId }]);
+    assert.strictEqual(Object.prototype.hasOwnProperty.call(p, "allow_promotion_codes"), false);
+    assert.strictEqual(p.billing_address_collection, "required");
+    assert.deepStrictEqual(p.automatic_tax, { enabled: true });
+    assert.strictEqual(p.customer_creation, "always");
+    if (free) {
+      // No PaymentIntent on a $0 total, so no payment_intent_data. The
+      // edition stays on the session, which is what fulfillment reads.
+      assert.strictEqual(p.payment_intent_data, undefined);
+      assert.ok(p.metadata && p.metadata.edition);
+    } else {
+      assert.ok(p.payment_intent_data && p.payment_intent_data.metadata);
+    }
+  }
+
+  test("a valid code adds discounts and omits allow_promotion_codes", async () => {
+    const { res, calls, logged } = await sessionWithCode(
+      { edition: "mac", code: "  friends  " },
+      { promoList: { data: [promoWithCoupon(VALID_COUPON)] } });
+    assert.strictEqual(res.statusCode, 200);
+    assert.deepStrictEqual(res.body, { clientSecret: "cs_test_x_secret_y", allowedCountries: ["US"] });
+    assert.doesNotMatch(JSON.stringify(res.body), /FRIENDS|promo_|discount/i);
+    assert.deepStrictEqual(calls.promos, [{ code: "FRIENDS", active: true, limit: 1 }]);
+    assert.strictEqual(calls.coupons.length, 0);
+    assertDiscounted(calls.create[0], "promo_ok");
+    assert.ok(!logged.some((l) => l.includes("promotion code") || l.includes("FRIENDS")));
+  });
+
+  test("promotion.coupon shape (object or id) is read the same way", async () => {
+    const asObject = {
+      id: "promo_new",
+      active: true,
+      times_redeemed: 0,
+      max_redemptions: null,
+      promotion: { type: "coupon", coupon: { id: "k_obj", valid: true, percent_off: 100 } },
+    };
+    let out = await sessionWithCode(
+      { edition: "windows-ssd", code: "FRIENDS" },
+      { promoList: { data: [asObject] } });
+    assert.strictEqual(out.res.statusCode, 200);
+    assert.deepStrictEqual(out.calls.promos, [{ code: "FRIENDS", active: true, limit: 1 }]);
+    assert.strictEqual(out.calls.coupons.length, 0);
+    assertDiscounted(out.calls.create[0], "promo_new");
+    assert.strictEqual(out.calls.create[0].metadata.edition, "windows-ssd");
+
+    out = await sessionWithCode(
+      { edition: "mac", code: "friends" },
+      {
+        promoList: { data: [{
+          id: "promo_id",
+          active: true,
+          times_redeemed: 0,
+          max_redemptions: 10,
+          promotion: { type: "coupon", coupon: "coupon_str" },
+        }] },
+        coupons: { coupon_str: { id: "coupon_str", valid: true, percent_off: 100, times_redeemed: 0 } },
+      });
+    assert.deepStrictEqual(out.calls.coupons, ["coupon_str"]);
+    assertDiscounted(out.calls.create[0], "promo_id");
+    assert.strictEqual(Object.prototype.hasOwnProperty.call(out.calls.create[0], "allow_promotion_codes"), false);
+
+    out = await sessionWithCode(
+      { edition: "mac", code: "HALF" },
+      { promoList: { data: [promoWithCoupon({ id: "coupon_half", valid: true, percent_off: 50 })] } });
+    assertDiscounted(out.calls.create[0], "promo_ok", { free: false });
+    assert.strictEqual(out.calls.create[0].payment_intent_data.metadata.edition, "mac");
+  });
+
+  test("unknown, inactive, exhausted, or invalid coupons stay at the normal price", async () => {
+    const cases = [
+      { name: "unknown", promoList: { data: [] } },
+      { name: "inactive", promoList: { data: [promoWithCoupon(VALID_COUPON, { active: false })] } },
+      { name: "exhausted code", promoList: { data: [promoWithCoupon(VALID_COUPON, { max_redemptions: 1, times_redeemed: 1 })] } },
+      { name: "exhausted coupon", promoList: { data: [promoWithCoupon({ valid: true, max_redemptions: 2, times_redeemed: 2 })] } },
+      { name: "invalid coupon", promoList: { data: [promoWithCoupon({ valid: false, percent_off: 100 })] } },
+      { name: "expired code", promoList: { data: [promoWithCoupon(VALID_COUPON, { expires_at: 1 })] } },
+    ];
+    for (const c of cases) {
+      const { res, calls, logged } = await sessionWithCode(
+        { edition: "mac", code: "FRIENDS" },
+        { promoList: c.promoList });
+      assert.strictEqual(res.statusCode, 200, c.name);
+      assert.deepStrictEqual(res.body.allowedCountries, ["US"], c.name);
+      assert.doesNotMatch(JSON.stringify(res.body), /FRIENDS|not found|invalid|exhausted/i, c.name);
+      assert.deepStrictEqual(calls.promos, [{ code: "FRIENDS", active: true, limit: 1 }], c.name);
+      assertFullPrice(calls.create[0]);
+      assert.strictEqual(logged.length, 1, c.name);
+      assert.strictEqual(logged[0], "create-digital-session: promotion code not applied");
+      assert.doesNotMatch(logged[0], /FRIENDS|promo_ok/);
+    }
+  });
+
+  test("a junk code skips the lookup and still checks out at the normal price", async () => {
+    for (const code of ["FRIENDS!", "has space", "A".repeat(41), ""]) {
+      const { res, calls, logged } = await sessionWithCode({ edition: "windows", code }, {});
+      assert.strictEqual(res.statusCode, 200, code);
+      assert.strictEqual(calls.promos.length, 0, code);
+      assertFullPrice(calls.create[0]);
+      if (code.trim() === "") {
+        assert.ok(!logged.some((l) => l.includes("promotion code")), code);
+      } else {
+        assert.deepStrictEqual(logged, ["create-digital-session: promotion code not applied"], code);
+        assert.ok(logged.every((l) => !l.includes(code)));
+      }
+    }
+  });
+
+  test("a promotion lookup error still creates a normal-price session", async () => {
+    const { res, calls, logged } = await sessionWithCode(
+      { edition: "mac-ssd", code: "FRIENDS" },
+      { promoError: Object.assign(new Error("No such promotion code: FRIENDS"), { type: "StripeAPIError", code: "promo_gone" }) });
+    assert.strictEqual(res.statusCode, 200);
+    assert.strictEqual(res.body.clientSecret, "cs_test_x_secret_y");
+    assert.doesNotMatch(JSON.stringify(res.body), /FRIENDS|promo_gone|Stripe/);
+    assert.deepStrictEqual(calls.promos, [{ code: "FRIENDS", active: true, limit: 1 }]);
+    assert.strictEqual(calls.create.length, 1);
+    assertFullPrice(calls.create[0]);
+    assert.strictEqual(calls.create[0].metadata.edition, "mac-ssd");
+    assert.deepStrictEqual(logged, ["create-digital-session: promotion code not applied"]);
+  });
 
   test("rejects unknown editions, GET, missing price, non-Stripe keys", async () => {
     setDigitalEnv();
@@ -539,6 +733,15 @@ describe("checkout.html edition mode", () => {
     assert.match(html, /edition \? "\/api\/create-digital-session" : "\/api\/create-embedded-session"/);
     assert.match(html, /\/\/ digital: no shipping quote/);
     assert.match(html, /if \(!platform && !edition\)/);
+  });
+  test("a friend code from the URL is sent only for a digital edition", () => {
+    assert.match(html, /function parseFriendCode\(\)/);
+    assert.match(html, /var friendCode = parseFriendCode\(\);/);
+    assert.match(html, /edition \? \{ edition: edition \} : \{ platform: platform \}/);
+    assert.match(html, /if \(edition && friendCode\) payload\.code = friendCode;/);
+    const fetchStart = html.indexOf("function fetchClientSecret");
+    const fetchBlock = html.slice(fetchStart, html.indexOf("function updateShippingOptions", fetchStart));
+    assert.doesNotMatch(fetchBlock, /platform: platform,\s*code/);
   });
   test("US-only is an inline note: no full-page error, no error report", () => {
     const start = html.indexOf('checkoutForm.on("confirm"');

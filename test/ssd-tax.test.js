@@ -110,6 +110,39 @@ describe("SSD checkout: Stripe Tax", () => {
     }
   });
 
+  test("a friend code on the physical SSD is ignored and never looked up", async () => {
+    for (const platform of ["mac", "windows"]) {
+      const promoCalls = [];
+      const { FakeStripe, calls } = fakeStripe();
+      class SpyStripe extends FakeStripe {
+        constructor(key, opts) {
+          super(key, opts);
+          this.promotionCodes = {
+            list: async (params) => { promoCalls.push(params); return { data: [{ id: "promo_should_not_run" }] }; },
+          };
+          this.coupons = { retrieve: async () => { throw new Error("coupon lookup"); } };
+        }
+      }
+      const res = mockRes();
+      await createEmbedded.makeHandler(SpyStripe)({
+        method: "POST",
+        body: { platform, code: "FRIENDS" },
+        headers: {},
+      }, res);
+      assert.strictEqual(res.statusCode, 200, platform);
+      assert.strictEqual(res.body.clientSecret, "cs_test_1_secret_x");
+      assert.doesNotMatch(JSON.stringify(res.body), /FRIENDS|promo_/);
+      assert.strictEqual(promoCalls.length, 0, platform);
+      assert.strictEqual(calls.create.length, 1, platform);
+      const p = calls.create[0];
+      assert.strictEqual(p.discounts, undefined, platform);
+      assert.strictEqual(p.allow_promotion_codes, undefined, platform);
+      assert.strictEqual(p.billing_address_collection, "required");
+      assert.deepStrictEqual(p.automatic_tax, { enabled: true });
+      assert.strictEqual(p.line_items[0].price, platform === "mac" ? "price_ssd_mac" : "price_ssd_win");
+    }
+  });
+
   test("create handler rejects bad platform without calling Stripe", async () => {
     const { FakeStripe, calls } = fakeStripe();
     const res = mockRes();
