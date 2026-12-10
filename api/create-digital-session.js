@@ -137,8 +137,8 @@ function buildSessionParams(edition, priceId, origin, discount) {
     metadata,
     return_url: `${origin}/order-success.html?session_id={CHECKOUT_SESSION_ID}&type=digital`,
   };
-  // discounts and allow_promotion_codes cannot both be set. A session with
-  // no friend-code discount keeps the existing public code box.
+  // discounts and allow_promotion_codes cannot both be set. With no
+  // friend-code discount the public box stays off (ALLOW_PROMOTION_CODES).
   if (discount && discount.id) {
     params.discounts = [{ promotion_code: discount.id }];
     // 100% off does not create a PaymentIntent. payment_intent_data on a

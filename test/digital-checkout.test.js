@@ -131,7 +131,7 @@ describe("digital config", () => {
   });
   test("single config points", () => {
     assert.deepStrictEqual(config.ALLOWED_COUNTRIES, ["US"]);
-    assert.strictEqual(config.ALLOW_PROMOTION_CODES, true);
+    assert.strictEqual(config.ALLOW_PROMOTION_CODES, false);
     assert.strictEqual(config.LINK_TTL_DAYS, 30);
     assert.ok(config.PRESIGN_TTL_SECONDS <= 7 * 24 * 3600);
   });
@@ -197,7 +197,7 @@ describe("POST /api/create-digital-session", () => {
       assert.deepStrictEqual(p.automatic_tax, { enabled: true });
       assert.strictEqual(p.billing_address_collection, "required");
       assert.strictEqual(p.customer_creation, "always");
-      assert.strictEqual(p.allow_promotion_codes, true);
+      assert.strictEqual(p.allow_promotion_codes, false);
       assert.deepStrictEqual(p.payment_method_types, ["card", "link"]);
       assert.deepStrictEqual(p.metadata, meta);
       assert.deepStrictEqual(p.payment_intent_data, { metadata: meta });
@@ -222,7 +222,7 @@ describe("POST /api/create-digital-session", () => {
     assert.strictEqual(calls.promos.length, 0);
     assert.strictEqual(calls.coupons.length, 0);
     assert.strictEqual(calls.create[0].discounts, undefined);
-    assert.strictEqual(calls.create[0].allow_promotion_codes, true);
+    assert.strictEqual(calls.create[0].allow_promotion_codes, false);
     assert.strictEqual(calls.create[0].billing_address_collection, "required");
     assert.deepStrictEqual(calls.create[0].automatic_tax, { enabled: true });
     assert.ok(!logged.some((l) => l.includes("promotion code")));
@@ -239,7 +239,7 @@ describe("POST /api/create-digital-session", () => {
 
   function assertFullPrice(p) {
     assert.strictEqual(p.discounts, undefined);
-    assert.strictEqual(p.allow_promotion_codes, true);
+    assert.strictEqual(p.allow_promotion_codes, false);
     assert.strictEqual(p.billing_address_collection, "required");
     assert.deepStrictEqual(p.automatic_tax, { enabled: true });
     assert.ok(p.payment_intent_data && p.payment_intent_data.metadata);
