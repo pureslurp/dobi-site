@@ -18,7 +18,7 @@
  * - Current release files: RELEASE / EDITIONS[*].objectKey. Bucket name: R2_BUCKET env.
  */
 
-const RELEASE = "1.4.2";
+const RELEASE = "1.5.0";
 
 const EDITIONS = {
   mac: {
