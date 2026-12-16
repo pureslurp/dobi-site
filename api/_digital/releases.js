@@ -53,7 +53,14 @@ function allLines(manifest) {
 function lineStart(manifest, line) {
   const inLine = releasesInLine(manifest, line);
   if (!inLine.length) return null;
-  return inLine.reduce((min, r) => (min == null || r.released_at < min ? r.released_at : min), null);
+  return inLine.reduce((min, r) => {
+    if (min == null) return r.released_at;
+    const minMs = Date.parse(min);
+    const curMs = Date.parse(r.released_at);
+    if (Number.isNaN(curMs)) return min;
+    if (Number.isNaN(minMs) || curMs < minMs) return r.released_at;
+    return min;
+  }, null);
 }
 
 function latestPatch(manifest, line, edition) {
@@ -109,11 +116,16 @@ function resolveVersion({ manifest, edition, baseLine, updates }) {
     entitledLines = allLines(manifest);
   } else if (state === "lapsed") {
     const paidThrough = updates.paidThrough;
+    const paidThroughMs = paidThrough ? Date.parse(paidThrough) : NaN;
     entitledLines = [baseLine];
     for (const L of allLines(manifest)) {
       if (L === baseLine) continue;
       const start = lineStart(manifest, L);
-      if (start && paidThrough && start <= paidThrough) entitledLines.push(L);
+      const startMs = start ? Date.parse(start) : NaN;
+      if (start && paidThrough && !Number.isNaN(paidThroughMs) && !Number.isNaN(startMs)
+        && startMs <= paidThroughMs) {
+        entitledLines.push(L);
+      }
     }
   } else {
     entitledLines = [baseLine];

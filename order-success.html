@@ -94,11 +94,70 @@
     license key and download link, and your payment receipt from Stripe. Check spam if you don't see them.
     If the download link expires, reply to the license key email for a fresh one.
   </p>
+  <p class="confirm-detail" id="confirm-digital-updates" hidden>
+    Your order is complete and <strong>DoBi Updates</strong> is on. You'll get your license key email with download
+    access and renewal details, plus your Stripe receipt. Check spam if you don't see them.
+  </p>
+  <p class="confirm-detail" id="confirm-updates-only" hidden>
+  Thank you. <strong>DoBi Updates</strong> is now active on your account. You'll get a welcome email with renewal
+  details and your Stripe receipt. Check spam if you don't see them.
+  </p>
+  <div id="updates-add-card" class="confirm-card" style="margin-top:1.5rem;text-align:left" hidden>
+    <h2 class="section-title" style="font-size:1.25rem">Add DoBi Updates</h2>
+    <p class="confirm-detail" id="updates-add-copy">Get every new DoBi version for <strong>$29 for the first year</strong> (this offer is available for 7 days after purchase), then $39/yr. Cancel anytime.</p>
+    <a href="#" class="btn" id="updates-add-btn">Add DoBi Updates for $29</a>
+  </div>
   <script>
   (function () {
-    if (!/(?:^|[?&])type=digital(?:&|$)/.test(window.location.search)) return;
-    document.getElementById("confirm-ssd").hidden = true;
-    document.getElementById("confirm-digital").hidden = false;
+    var qs = new URLSearchParams(window.location.search);
+    var sessionId = qs.get("session_id");
+    var typeDigital = qs.get("type") === "digital";
+    var typeUpdates = qs.get("type") === "updates";
+    var combinedUpdates = qs.get("updates") === "1";
+    if (typeUpdates) {
+      document.getElementById("confirm-ssd").hidden = true;
+      document.getElementById("confirm-updates-only").hidden = false;
+      return;
+    }
+    if (typeDigital) {
+      document.getElementById("confirm-ssd").hidden = true;
+      if (combinedUpdates) {
+        document.getElementById("confirm-digital-updates").hidden = false;
+      } else {
+        document.getElementById("confirm-digital").hidden = false;
+      }
+    }
+    var addToken = qs.get("add_t");
+    fetch("/api/stripe-publishable-key").then(function (r) { return r.json(); }).then(function (data) {
+      if (!data.updatesEnabled || !sessionId || !addToken || combinedUpdates || typeUpdates) return;
+      var card = document.getElementById("updates-add-card");
+      var btn = document.getElementById("updates-add-btn");
+      var copy = document.getElementById("updates-add-copy");
+      if (!card || !btn) return;
+      var href = "checkout.html?updates=add&from=" + encodeURIComponent(sessionId)
+        + "&t=" + encodeURIComponent(addToken);
+      fetch("/api/create-updates-session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ from: sessionId, t: addToken, preview: true }),
+      }).then(function (r) { return r.json().then(function (body) { return { ok: r.ok, body: body }; }); })
+        .then(function (result) {
+          if (!result.ok || !result.body) return;
+          if (result.body.firstYear === false) {
+            if (copy) {
+              copy.textContent = "Get every new DoBi version for $39/yr. Cancel anytime.";
+            }
+            btn.textContent = "Add DoBi Updates for $39";
+          } else {
+            if (copy) {
+              copy.textContent = "Get every new DoBi version for $29 for the first year (this offer is available for 7 days after purchase), then $39/yr. Cancel anytime.";
+            }
+            btn.textContent = "Add DoBi Updates for $29";
+          }
+          card.hidden = false;
+          btn.href = href;
+        }).catch(function () {});
+    }).catch(function () {});
   })();
   </script>
   <p class="confirm-detail prose">

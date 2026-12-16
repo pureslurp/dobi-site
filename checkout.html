@@ -42,6 +42,21 @@
     max-width: 600px;
     margin: 0 auto;
   }
+  .checkout-updates-offer {
+    max-width: 600px;
+    margin: 0 auto 1rem;
+    padding: 0 4px;
+    font-size: 0.95rem;
+    line-height: 1.45;
+    color: #F4EFE6;
+  }
+  .checkout-updates-label {
+    display: flex;
+    gap: 0.65rem;
+    align-items: flex-start;
+    cursor: pointer;
+  }
+  .checkout-updates-label input { margin-top: 0.25rem; }
 </style>
 </head>
 <body class="checkout-page">
@@ -120,6 +135,12 @@
       <p class="section-subtitle" id="checkout-subtitle">Enter your shipping address. Ground shipping is calculated from your ZIP code, and sales tax from your shipping address.</p>
     </div>
     <p id="checkout-inline-message" class="checkout-lead" role="alert" style="color: var(--danger)" hidden></p>
+    <div id="checkout-updates-offer" class="checkout-updates-offer" hidden>
+      <label class="checkout-updates-label">
+        <input type="checkbox" id="checkout-updates-checkbox" />
+        <span id="checkout-updates-copy">Add DoBi Updates: $29 for the first year, then $39/yr. Get every new version. Renews yearly; cancel anytime. Refundable within 30 days unless you&rsquo;ve downloaded a new version. DoBi works forever either way.</span>
+      </label>
+    </div>
     <div id="checkout" class="checkout-embed-mount"></div>
   </div>
 </main>
@@ -166,6 +187,15 @@
   function parseFriendCode() {
     var q = new URLSearchParams(window.location.search).get("code");
     return typeof q === "string" ? q : "";
+  }
+
+  function parseUpdatesAddFrom() {
+    var qs = new URLSearchParams(window.location.search);
+    if (qs.get("updates") !== "add") return null;
+    var from = qs.get("from");
+    if (typeof from !== "string" || from.indexOf("cs_") !== 0) return null;
+    var t = qs.get("t");
+    return { from: from, t: typeof t === "string" ? t : "" };
   }
 
   function showEl(id, on) {
@@ -259,11 +289,38 @@
     });
   }
 
+  var updatesAddRequest = parseUpdatesAddFrom();
+  var updatesAddFrom = updatesAddRequest && updatesAddRequest.from;
+  var updatesAddToken = updatesAddRequest && updatesAddRequest.t;
+  var updatesAttach = false;
+  var siteUpdatesEnabled = false;
+
   function fetchClientSecret(platform) {
+    if (updatesAddFrom) {
+      return fetch("/api/create-updates-session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          updatesAddToken
+            ? { from: updatesAddFrom, t: updatesAddToken }
+            : { from: updatesAddFrom }
+        ),
+      }).then(function (res) {
+        return res.json().then(function (data) {
+          if (!res.ok || !data.clientSecret) {
+            var err = (data && data.error) || "Checkout couldn't start. Please try again in a moment.";
+            throw new Error(err);
+          }
+          if (Array.isArray(data.allowedCountries)) allowedCountries = data.allowedCountries;
+          return data.clientSecret;
+        });
+      });
+    }
     var url = edition ? "/api/create-digital-session" : "/api/create-embedded-session";
     var payload = edition ? { edition: edition } : { platform: platform };
     // Digital editions only. The physical SSD endpoint ignores a code.
     if (edition && friendCode) payload.code = friendCode;
+    if (edition && updatesAttach) payload.updates = true;
     return fetch(url, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -307,6 +364,10 @@
   var platform = parsePlatform();
   var edition = parseEdition();
   var friendCode = parseFriendCode();
+  if (updatesAddFrom) {
+    edition = null;
+    platform = null;
+  }
   var allowedCountries = null;
 
   function setInlineMessage(text) {
@@ -328,6 +389,7 @@
   var lastQuotedAddressKey = null;
   var inFlightRequest = null;
   var pendingEvent = null;
+  var bootstrapGeneration = 0;
 
   function makeAddressKey(shippingAddress) {
     if (!shippingAddress || typeof shippingAddress !== "object") {
@@ -368,11 +430,15 @@
   }
 
   function bootstrap() {
-    if (!platform && !edition) {
+    var loadGeneration = ++bootstrapGeneration;
+    if (!platform && !edition && !updatesAddFrom) {
       showBadPlatform();
       return;
     }
-    if (edition) {
+    if (updatesAddFrom) {
+      var subAdd = document.getElementById("checkout-subtitle");
+      if (subAdd) subAdd.textContent = "Add DoBi Updates to your purchase. Your first year is $29, then $39/yr. Sales tax does not apply to this subscription.";
+    } else if (edition) {
       var sub = document.getElementById("checkout-subtitle");
       if (sub) sub.textContent = "Digital download. Your license key and download link arrive by email right after payment. Sales tax is calculated from your billing address.";
     }
@@ -385,6 +451,7 @@
         return fetchPublishableKey();
       })
       .then(function (_ref) {
+        if (loadGeneration !== bootstrapGeneration) return;
         var res = _ref.res;
         var data = _ref.data;
         if (!res.ok || !data.publishableKey) {
@@ -393,6 +460,13 @@
               "Checkout is not fully configured. Please try again later."
           );
         }
+        siteUpdatesEnabled = !!data.updatesEnabled;
+        var offer = document.getElementById("checkout-updates-offer");
+        if (offer && edition && siteUpdatesEnabled && !friendCode && !updatesAddFrom) {
+          offer.hidden = false;
+        } else if (offer) {
+          offer.hidden = true;
+        }
         var stripe = window.Stripe(data.publishableKey);
         if (typeof stripe.initCheckoutFormSdk !== "function") {
           throw new Error(
@@ -400,6 +474,7 @@
           );
         }
         return fetchClientSecret(platform).then(function (clientSecret) {
+          if (loadGeneration !== bootstrapGeneration) return null;
           var appearance = {
             theme: "night",
             variables: {
@@ -419,6 +494,7 @@
         });
       })
       .then(function (_ref) {
+        if (!_ref || loadGeneration !== bootstrapGeneration) return;
         var checkout = _ref.checkout;
         checkoutInstance = checkout;
         var checkoutForm = checkout.createForm();
@@ -472,8 +548,8 @@
         
         checkoutForm.on("change", function (event) {
           if (event && event.value) lastFormValue = event.value;
-          if (edition) {
-            // digital: no shipping quote; clear the US-only note once fixed
+          if (edition || updatesAddFrom) {
+            // digital / Updates add: no shipping quote; clear the US-only note once fixed
             if (countryAllowed(event.value)) setInlineMessage("");
             return;
           }
@@ -502,7 +578,7 @@
         });
         
         checkoutForm.on("confirm", function (event) {
-          if (edition) {
+          if (edition || updatesAddFrom) {
             // Expected case, not an error: inline note, form stays, no report.
             // The confirm event has no billingAddress: ask the form, then fall back.
             // Any lookup failure fails open (the server refuses non-US keys).
@@ -518,7 +594,9 @@
             // rejectConfirm() result re-enables the button and fields with no charge.
             return lookup.catch(function () { return null; }).then(function (country) {
               if (CountryLib && !CountryLib.countryAllowed(country, allowedCountries)) {
-                setInlineMessage("Digital editions are only available with a US billing address right now. Please use a US billing address to continue.");
+                setInlineMessage(updatesAddFrom
+                  ? "DoBi Updates checkout is only available with a US billing address right now. Please use a US billing address to continue."
+                  : "Digital editions are only available with a US billing address right now. Please use a US billing address to continue.");
                 return CountryLib.rejectConfirm(event);
               }
               setInlineMessage("");
@@ -645,19 +723,27 @@
         }, recoveryMs);
       })
       .catch(function (err) {
+        if (loadGeneration !== bootstrapGeneration) return;
         var msg = err && err.message ? err.message : "Checkout couldn't start.";
         showError(msg, "bootstrap");
       });
   }
 
   document.addEventListener("DOMContentLoaded", function () {
-    if (!platform && !edition) {
+    if (!platform && !edition && !updatesAddFrom) {
       showBadPlatform();
       return;
     }
     var retry = document.getElementById("checkout-retry-btn");
     if (retry) {
       retry.addEventListener("click", function () {
+        bootstrap();
+      });
+    }
+    var updatesCb = document.getElementById("checkout-updates-checkbox");
+    if (updatesCb) {
+      updatesCb.addEventListener("change", function () {
+        updatesAttach = updatesCb.checked;
         bootstrap();
       });
     }

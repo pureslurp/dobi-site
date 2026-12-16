@@ -76,10 +76,20 @@ function digitalCheckoutEnabled(env = process.env) {
   return true;
 }
 
+/** DoBi Updates checkout and download rules; off until UPDATES_ENABLED=1. */
+function updatesEnabled(env = process.env) {
+  return env.UPDATES_ENABLED === "1";
+}
+
+const UPDATES_ADD_WINDOW_DAYS = 7;
+const UPDATES_REFUND_WINDOW_DAYS = 30;
+
 module.exports = {
   CURRENT_RELEASE,
   GRANDFATHER_LINE,
   UPDATES_LAUNCHED_AT,
+  UPDATES_ADD_WINDOW_DAYS,
+  UPDATES_REFUND_WINDOW_DAYS,
   EDITIONS,
   ALLOWED_COUNTRIES,
   ALLOW_PROMOTION_CODES,
@@ -90,4 +100,5 @@ module.exports = {
   CLEARED_DISPUTE_STATUSES,
   isEdition,
   digitalCheckoutEnabled,
+  updatesEnabled,
 };

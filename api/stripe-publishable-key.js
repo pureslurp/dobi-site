@@ -1,3 +1,5 @@
+const { updatesEnabled } = require("./_digital/digital-config");
+
 module.exports = async function handler(req, res) {
   res.setHeader("Content-Type", "application/json");
 
@@ -20,5 +22,7 @@ module.exports = async function handler(req, res) {
     });
   }
 
-  return res.status(200).json({ publishableKey: pk });
+  const body = { publishableKey: pk };
+  if (updatesEnabled()) body.updatesEnabled = true;
+  return res.status(200).json(body);
 };

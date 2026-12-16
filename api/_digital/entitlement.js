@@ -1,28 +1,271 @@
 /**
- * Download-time entitlement check. The app never checks anything at runtime;
- * this only decides whether /download may mint a file URL.
- *
- * Interface (stable across phases):
- *   check({ subject, asset }) -> Promise<{ allowed, reason, edition? }>
- *     subject: { type: "checkout_session", id: "cs_..." }
- *              (Phase 2 adds { type: "customer", id: "cus_..." })
- *     asset:   { kind: "base", edition: "mac" | "mac-ssd" | "windows" | "windows-ssd" }
- *              (Phase 2 adds { kind: "pack" | "model", id, releasedAt, requires })
- *
- * Phase 1 (StripeSessionEntitlements): Stripe is the record. The Checkout
- * Session must be complete, paid (or $0 via a 100%-off promo), digital, for
- * that edition, and its charge must not be fully refunded. A disputed charge
- * is blocked until every dispute on it is won (Stripe leaves
- * charge.disputed=true after a win, so the disputes are looked up).
- *
- * Phase 2 swaps in a store-backed implementation (entitlements +
- * entitlement_periods tables written by the webhooks) behind the same check().
+ * Download-time entitlement check.
  */
 const {
-  PRODUCT_LINE, PAID_STATUSES, CLEARED_DISPUTE_STATUSES, isEdition,
+  PRODUCT_LINE,
+  PAID_STATUSES,
+  GRANDFATHER_LINE,
+  UPDATES_LAUNCHED_AT,
+  isEdition,
+  updatesEnabled,
 } = require("./digital-config");
+const { effectiveBaseLine } = require("./releases");
+const {
+  UPDATES_PRODUCT_LINE,
+  updatesPriceEnv,
+  paymentIntentIdFromInvoice,
+  chargeFromPaymentIntent,
+  chargeDenyReason,
+  disputesCleared,
+} = require("./updates-checkout");
 
 const DENY = (reason) => ({ allowed: false, reason });
+
+const LAPSED_SUBSCRIPTION_STATUSES = new Set(["past_due", "canceled", "unpaid"]);
+
+function updatesPriceId() {
+  const id = process.env[updatesPriceEnv()];
+  return typeof id === "string" && id.startsWith("price_") ? id : null;
+}
+
+function subscriptionMetadataVoid(sub) {
+  const m = (sub && sub.metadata) || {};
+  return m.updates_void != null && m.updates_void !== "";
+}
+
+function isUpdatesInvoiceLine(line, priceId) {
+  if (!line || typeof line !== "object" || !priceId) return false;
+  const priceRef = line.pricing && line.pricing.price_details && line.pricing.price_details.price;
+  const linePrice = typeof priceRef === "string" ? priceRef : priceRef && priceRef.id;
+  return linePrice === priceId;
+}
+
+function updatesLineOnInvoice(invoice, priceId) {
+  const lines = (invoice && invoice.lines && invoice.lines.data) || [];
+  for (const line of lines) {
+    if (isUpdatesInvoiceLine(line, priceId)) return line;
+  }
+  return null;
+}
+
+function updatesLinePeriodEndIso(invoice, priceId) {
+  const line = updatesLineOnInvoice(invoice, priceId);
+  if (!line || !line.period || line.period.end == null) return null;
+  return new Date(line.period.end * 1000).toISOString();
+}
+
+function updatesLineNetAmountCents(line) {
+  if (!line) return 0;
+  const amount = Number(line.amount) || 0;
+  const discounts = (line.discount_amounts || []).reduce(
+    (sum, d) => sum + (Number(d.amount) || 0), 0
+  );
+  return Math.max(0, amount - discounts);
+}
+
+function creditNoteLinesForInvoiceLine(creditNote, lineItemId) {
+  const lines = (creditNote.lines && creditNote.lines.data) || creditNote.lines || [];
+  const out = [];
+  for (const cnl of lines) {
+    const ref = cnl.invoice_line_item || cnl.invoice_line_item_id;
+    if (ref === lineItemId) out.push(cnl);
+  }
+  return out;
+}
+
+function refundsAttributableToUpdatesLine(invoice, updatesLine, charge, priceId) {
+  if (!charge || !updatesLine || !invoice) return 0;
+  const lines = (invoice.lines && invoice.lines.data) || [];
+  if (lines.length !== 1) return 0;
+  if (!isUpdatesInvoiceLine(lines[0], priceId)) return 0;
+  return Number(charge.amount_refunded) || 0;
+}
+
+async function creditsOnUpdatesLine(stripe, invoice, updatesLine, priceId) {
+  let credited = 0;
+  if (!updatesLine || !invoice) return 0;
+  if (typeof stripe.creditNotes?.list === "function") {
+    const notes = await stripe.creditNotes.list({ invoice: invoice.id, limit: 20 });
+    for (const cn of (notes && notes.data) || []) {
+      for (const cnl of creditNoteLinesForInvoiceLine(cn, updatesLine.id)) {
+        credited += Number(cnl.amount) || Number(cnl.unit_amount) || 0;
+      }
+    }
+  }
+  const piId = await paymentIntentIdFromInvoice(stripe, invoice.id);
+  if (piId) {
+    const charge = await chargeFromPaymentIntent(stripe, piId);
+    credited += refundsAttributableToUpdatesLine(invoice, updatesLine, charge, priceId);
+  }
+  return credited;
+}
+
+async function isUpdatesLineCovered(stripe, invoice, priceId) {
+  const line = updatesLineOnInvoice(invoice, priceId);
+  if (!line) return null;
+  const net = updatesLineNetAmountCents(line);
+  if (net <= 0) return true;
+  const credited = await creditsOnUpdatesLine(stripe, invoice, line, priceId);
+  return credited >= net;
+}
+
+async function listSubscriptionInvoices(stripe, subscriptionId, { status } = {}) {
+  const params = { subscription: subscriptionId, limit: 20 };
+  if (status) params.status = status;
+  const listed = await stripe.invoices.list(params);
+  return ((listed && listed.data) || []).slice().sort(
+    (a, b) => (Number(b.created) || 0) - (Number(a.created) || 0)
+  );
+}
+
+async function newestPaidUncoveredUpdatesPeriodEnd(stripe, subscriptionId, priceId) {
+  const paid = await listSubscriptionInvoices(stripe, subscriptionId, { status: "paid" });
+  for (const inv of paid) {
+    const line = updatesLineOnInvoice(inv, priceId);
+    if (!line) continue;
+    const covered = await isUpdatesLineCovered(stripe, inv, priceId);
+    if (covered === false) {
+      return updatesLinePeriodEndIso(inv, priceId);
+    }
+  }
+  return null;
+}
+
+async function updatesStateFromSubscription(stripe, subscription, priceId) {
+  if (!subscription || !subscription.id || !priceId) return { state: "none" };
+  const invoices = await listSubscriptionInvoices(stripe, subscription.id);
+  const latest = invoices[0] || null;
+  const paidInvoices = invoices.filter((inv) => inv.status === "paid");
+  if (!paidInvoices.length) return { state: "none" };
+
+  const status = subscription.status;
+  if (status === "active" || status === "trialing") {
+    if (!latest || latest.status !== "paid") {
+      const paidThrough = await newestPaidUncoveredUpdatesPeriodEnd(stripe, subscription.id, priceId);
+      if (!paidThrough) return { state: "none" };
+      return { state: "lapsed", paidThrough, subscriptionId: subscription.id };
+    }
+    const latestLine = updatesLineOnInvoice(latest, priceId);
+    if (!latestLine) return { state: "none" };
+    const latestCovered = await isUpdatesLineCovered(stripe, latest, priceId);
+    if (latestCovered === true) {
+      const paidThrough = await newestPaidUncoveredUpdatesPeriodEnd(stripe, subscription.id, priceId);
+      if (!paidThrough) return { state: "none" };
+      return { state: "lapsed", paidThrough, subscriptionId: subscription.id };
+    }
+    if (latestCovered === false) {
+      return { state: "active", subscriptionId: subscription.id };
+    }
+    return { state: "none" };
+  }
+
+  if (LAPSED_SUBSCRIPTION_STATUSES.has(status)) {
+    const paidThrough = await newestPaidUncoveredUpdatesPeriodEnd(stripe, subscription.id, priceId);
+    if (!paidThrough) return { state: "none" };
+    return { state: "lapsed", paidThrough, subscriptionId: subscription.id };
+  }
+  return { state: "none" };
+}
+
+function collectUpdatesSubscriptionCandidates(listed, session) {
+  const data = (listed && listed.data) || [];
+  const candidates = [];
+  for (const sub of data) {
+    if (subscriptionMetadataVoid(sub)) continue;
+    const sm = sub.metadata || {};
+    if (sm.product_line === UPDATES_PRODUCT_LINE) {
+      candidates.push(sub);
+      continue;
+    }
+    if (session.mode !== "subscription") continue;
+    const subRef = session.subscription;
+    const subId = typeof subRef === "string" ? subRef : subRef && subRef.id;
+    if (subId && sub.id === subId) {
+      candidates.push(sub);
+    } else if (sm.product_line === PRODUCT_LINE && sm.owner_kind === "combined") {
+      candidates.push(sub);
+    }
+  }
+  return candidates;
+}
+
+function pickUpdatesSubscription(listed, session) {
+  const candidates = collectUpdatesSubscriptionCandidates(listed, session);
+  if (!candidates.length) return null;
+  const byNewest = (a, b) => (Number(b.created) || 0) - (Number(a.created) || 0);
+  const active = candidates
+    .filter((s) => s.status === "active" || s.status === "trialing")
+    .sort(byNewest);
+  if (active.length) return active[0];
+  const lapsed = candidates
+    .filter((s) => LAPSED_SUBSCRIPTION_STATUSES.has(s.status))
+    .sort(byNewest);
+  if (lapsed.length) return lapsed[0];
+  return null;
+}
+
+/**
+ * @returns {{ state: "none" } | { state: "active", subscriptionId: string }
+ *            | { state: "lapsed", paidThrough: string, subscriptionId: string }}
+ */
+async function resolveUpdatesState(stripe, session) {
+  const none = { state: "none" };
+  const priceId = updatesPriceId();
+  if (!priceId) return none;
+  const customerId = typeof session.customer === "string"
+    ? session.customer
+    : session.customer && session.customer.id;
+
+  let subscription = null;
+  const subRef = session.subscription;
+  if (subRef) {
+    const subId = typeof subRef === "string" ? subRef : subRef.id;
+    if (subId) {
+      subscription = await stripe.subscriptions.retrieve(subId);
+    }
+  }
+  if (!subscription && customerId) {
+    const listed = await stripe.subscriptions.list({ customer: customerId, status: "all", limit: 20 });
+    subscription = pickUpdatesSubscription(listed, session);
+  }
+  if (!subscription || !subscription.id) return none;
+  if (subscriptionMetadataVoid(subscription)) return none;
+  return updatesStateFromSubscription(stripe, subscription, priceId);
+}
+
+async function baseChargeCheck(stripe, session, meta) {
+  const mode = session.mode || "payment";
+  if (mode === "payment") {
+    const pi = session.payment_intent;
+    const paymentIntentId = pi && typeof pi === "object" ? pi.id : typeof pi === "string" ? pi : null;
+    const charge = pi && typeof pi === "object" ? pi.latest_charge : null;
+    const deny = await chargeDenyReason(stripe, charge, paymentIntentId);
+    if (deny) return DENY(deny);
+    return null;
+  }
+  if (mode === "subscription") {
+    const invoiceId = typeof session.invoice === "string" ? session.invoice : session.invoice && session.invoice.id;
+    if (!invoiceId) return DENY("unavailable");
+    const piId = await paymentIntentIdFromInvoice(stripe, invoiceId);
+    if (!piId) return DENY("unavailable");
+    const charge = await chargeFromPaymentIntent(stripe, piId);
+    if (!charge || typeof charge !== "object") return DENY("unavailable");
+    const deny = await chargeDenyReason(stripe, charge, piId);
+    if (deny) return DENY(deny);
+    return null;
+  }
+  return DENY("unsupported_mode");
+}
+
+async function ownerBaseChargeCheck(stripe, meta) {
+  const ownerPi = meta.owner_pi;
+  if (!ownerPi) return DENY("unavailable");
+  const charge = await chargeFromPaymentIntent(stripe, ownerPi);
+  if (!charge || typeof charge !== "object") return DENY("unavailable");
+  const deny = await chargeDenyReason(stripe, charge, ownerPi);
+  if (deny) return DENY(deny);
+  return null;
+}
 
 class StripeSessionEntitlements {
   constructor(stripe) {
@@ -35,9 +278,12 @@ class StripeSessionEntitlements {
       return DENY("unsupported_asset");
     }
     let session;
+    const flagOn = updatesEnabled();
     try {
       session = await this.stripe.checkout.sessions.retrieve(subject.id, {
-        expand: ["payment_intent.latest_charge"],
+        expand: flagOn
+          ? ["payment_intent.latest_charge", "subscription"]
+          : ["payment_intent.latest_charge"],
       });
     } catch (err) {
       if (err && (err.statusCode === 404 || err.code === "resource_missing")) {
@@ -46,31 +292,68 @@ class StripeSessionEntitlements {
       throw err;
     }
     const meta = (session && session.metadata) || {};
-    if (meta.product_line !== PRODUCT_LINE) return DENY("not_digital");
-    if (meta.edition !== asset.edition) return DENY("wrong_edition");
+    const pl = meta.product_line;
+    if (!flagOn) {
+      if (pl !== PRODUCT_LINE) return DENY("not_digital");
+    } else if (pl !== PRODUCT_LINE && pl !== UPDATES_PRODUCT_LINE) {
+      return DENY("not_digital");
+    }
+    if (pl === PRODUCT_LINE && meta.edition !== asset.edition) return DENY("wrong_edition");
+    if (flagOn && pl === UPDATES_PRODUCT_LINE && meta.edition !== asset.edition) {
+      return DENY("wrong_edition");
+    }
     if (session.status !== "complete") return DENY("incomplete");
     if (!PAID_STATUSES.includes(session.payment_status)) return DENY("unpaid");
-    const pi = session.payment_intent;
-    const charge = pi && typeof pi === "object" ? pi.latest_charge : null;
-    if (charge && typeof charge === "object") {
-      if (charge.refunded) return DENY("refunded");
-      if (charge.disputed && !(await this.disputesCleared(pi.id))) return DENY("disputed");
+
+    if (pl === PRODUCT_LINE) {
+      const baseDeny = await baseChargeCheck(this.stripe, session, meta);
+      if (baseDeny) return baseDeny;
+    } else if (flagOn) {
+      const ownerDeny = await ownerBaseChargeCheck(this.stripe, meta);
+      if (ownerDeny) return ownerDeny;
     }
+
+    const resolvedBaseLine = flagOn && pl === UPDATES_PRODUCT_LINE && meta.base_line
+      ? meta.base_line
+      : effectiveBaseLine(session, {
+        grandfatherLine: GRANDFATHER_LINE,
+        updatesLaunchedAt: UPDATES_LAUNCHED_AT,
+      });
+
+    let updates = { state: "none" };
+    let subscriptionId;
+    if (flagOn) {
+      const resolved = await resolveUpdatesState(this.stripe, session);
+      updates = resolved.state === "none"
+        ? { state: "none" }
+        : { state: resolved.state, ...(resolved.paidThrough ? { paidThrough: resolved.paidThrough } : {}) };
+      subscriptionId = resolved.subscriptionId;
+    }
+
     return {
       allowed: true,
       reason: session.payment_status,
       edition: asset.edition,
-      session: { metadata: meta, created: session.created },
+      session: { metadata: meta, created: session.created, mode: session.mode },
+      baseLine: resolvedBaseLine,
+      updates,
+      subscriptionId: subscriptionId || undefined,
     };
   }
 
   async disputesCleared(paymentIntentId) {
-    if (!paymentIntentId) return false;
-    const list = await this.stripe.disputes.list({ payment_intent: paymentIntentId, limit: 10 });
-    const disputes = (list && list.data) || [];
-    if (!disputes.length || (list && list.has_more)) return false;
-    return disputes.every((d) => CLEARED_DISPUTE_STATUSES.includes(d.status));
+    return disputesCleared(this.stripe, paymentIntentId);
   }
 }
 
-module.exports = { StripeSessionEntitlements };
+module.exports = {
+  StripeSessionEntitlements,
+  resolveUpdatesState,
+  updatesLineOnInvoice,
+  updatesLinePeriodEndIso,
+  isUpdatesInvoiceLine,
+  isUpdatesLineCovered,
+  pickUpdatesSubscription,
+  collectUpdatesSubscriptionCandidates,
+  updatesStateFromSubscription,
+};
