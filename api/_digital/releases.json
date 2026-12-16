@@ -1,0 +1,35 @@
+{
+  "schema": 1,
+  "current": "1.5.1",
+  "grandfather_line": "1.5",
+  "releases": [
+    {
+      "version": "1.5.1",
+      "line": "1.5",
+      "released_at": "2026-12-14T04:41:42Z",
+      "editions": {
+        "mac": {
+          "r2_key": "v1.5.1/DoBi-darwin-v1.5.1.zip",
+          "sha256": "b4c57e0ae793db734633959edabfe8a1c6eaff3d4f67501d881b333ec61010cd",
+          "bytes": 10189547569
+        },
+        "mac-ssd": {
+          "r2_key": "v1.5.1/DoBi-darwin-portable-ssd-v1.5.1.zip",
+          "sha256": "3d43f01b23a3933f4f4a3f3b3010ed407e4454196fdd2938ec47cfb86dc1187f",
+          "bytes": 10189547569
+        },
+        "windows": {
+          "r2_key": "v1.5.1/DoBi-windows-v1.5.1.zip",
+          "sha256": "cd0ccdfbefad2a2681647995bc7a01574743ddbdeec88b0c0ad475c4e02b25dc",
+          "bytes": 11798708863
+        },
+        "windows-ssd": {
+          "r2_key": "v1.5.1/DoBi-windows-portable-ssd-v1.5.1.zip",
+          "sha256": "f7eab13a48ed1dae650ae1ec1a7851a7bea9ede85efe3b9a8c051804233dacaf",
+          "bytes": 11798708863
+        }
+      },
+      "upgrade_tool": { "mac": null, "windows": null }
+    }
+  ]
+}

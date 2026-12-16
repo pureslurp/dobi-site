@@ -1,4 +1,4 @@
-const { reportError } = require("./lib/error-reporter");
+const { reportError } = require("./_lib/error-reporter");
 
 function parseBody(req) {
   let body = req.body;

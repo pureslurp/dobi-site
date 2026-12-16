@@ -56,7 +56,12 @@ class StripeSessionEntitlements {
       if (charge.refunded) return DENY("refunded");
       if (charge.disputed && !(await this.disputesCleared(pi.id))) return DENY("disputed");
     }
-    return { allowed: true, reason: session.payment_status, edition: asset.edition };
+    return {
+      allowed: true,
+      reason: session.payment_status,
+      edition: asset.edition,
+      session: { metadata: meta, created: session.created },
+    };
   }
 
   async disputesCleared(paymentIntentId) {

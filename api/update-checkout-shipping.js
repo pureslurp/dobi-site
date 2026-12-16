@@ -1,8 +1,8 @@
 const {
   shippingZoneFromZip,
   buildShippingOptionsForZone,
-} = require("./lib/checkout-shipping");
-const { reportError } = require("./lib/error-reporter");
+} = require("./_lib/checkout-shipping");
+const { reportError } = require("./_lib/error-reporter");
 
 const US_MSG = "We only ship to addresses in the United States.";
 const ZIP_MSG = "Please enter a valid 5-digit US ZIP code.";

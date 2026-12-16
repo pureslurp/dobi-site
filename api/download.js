@@ -14,8 +14,10 @@ const { verifyLink } = require("./_digital/link-token");
 const { presignR2Get } = require("./_digital/r2-presign");
 const { StripeSessionEntitlements } = require("./_digital/entitlement");
 const {
-  EDITIONS, LINK_TTL_DAYS, PRESIGN_TTL_SECONDS, isEdition,
+  LINK_TTL_DAYS, PRESIGN_TTL_SECONDS, isEdition,
+  GRANDFATHER_LINE, UPDATES_LAUNCHED_AT,
 } = require("./_digital/digital-config");
+const { loadManifest, effectiveBaseLine, resolveVersion } = require("./_digital/releases");
 
 const API_VERSION = "2026-03-25.dahlia";
 const SUPPORT = 'Reply to your license email or <a href="/contact.html">contact us</a>';
@@ -91,7 +93,22 @@ function makeHandler({ Stripe, presign = presignR2Get, now = () => new Date(), e
       return page(res, "denied");
     }
 
-    const key = EDITIONS[link.edition].objectKey;
+    const manifest = loadManifest();
+    const baseLine = effectiveBaseLine(verdict.session, {
+      grandfatherLine: GRANDFATHER_LINE,
+      updatesLaunchedAt: UPDATES_LAUNCHED_AT,
+    });
+    const resolved = resolveVersion({
+      manifest,
+      edition: link.edition,
+      baseLine,
+      updates: { state: "none" },
+    });
+    if (!resolved.ok) {
+      console.warn("download: unavailable", link.sessionId, link.edition, baseLine);
+      return page(res, "unavailable");
+    }
+    const key = resolved.r2_key;
     const url = presign({
       ...r2,
       key,

@@ -11,7 +11,7 @@ const {
   SHIPPING_TAX_CODE,
   buildShippingOptionsForZone,
   buildDummyShippingOptions,
-} = require("../api/lib/checkout-shipping");
+} = require("../api/_lib/checkout-shipping");
 const createEmbedded = require("../api/create-embedded-session");
 const updateShipping = require("../api/update-checkout-shipping");
 

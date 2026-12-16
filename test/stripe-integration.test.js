@@ -2,8 +2,8 @@ const { test, describe } = require("node:test");
 const assert = require("node:assert");
 const Stripe = require("stripe");
 
-const { shippingZoneFromZip } = require("../api/lib/shipping-zones");
-const { shippingCentsForZone } = require("../api/lib/checkout-shipping");
+const { shippingZoneFromZip } = require("../api/_lib/shipping-zones");
+const { shippingCentsForZone } = require("../api/_lib/checkout-shipping");
 const createSessionHandler = require("../api/create-embedded-session");
 const updateShippingHandler = require("../api/update-checkout-shipping");
 
