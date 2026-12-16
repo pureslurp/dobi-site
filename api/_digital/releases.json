@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "current": "1.5.1",
+  "current": "1.5.2",
   "grandfather_line": "1.5",
   "releases": [
     {
@@ -27,6 +27,34 @@
           "r2_key": "v1.5.1/DoBi-windows-portable-ssd-v1.5.1.zip",
           "sha256": "f7eab13a48ed1dae650ae1ec1a7851a7bea9ede85efe3b9a8c051804233dacaf",
           "bytes": 11798708863
+        }
+      },
+      "upgrade_tool": { "mac": null, "windows": null }
+    },
+    {
+      "version": "1.5.2",
+      "line": "1.5",
+      "released_at": "2026-12-16T19:50:33Z",
+      "editions": {
+        "mac": {
+          "r2_key": "v1.5.2/DoBi-darwin-v1.5.2.zip",
+          "sha256": "44b21104823722b024fbf6f76fa00515db178bceebef1bf871d28afb22023943",
+          "bytes": 10189681721
+        },
+        "mac-ssd": {
+          "r2_key": "v1.5.2/DoBi-darwin-portable-ssd-v1.5.2.zip",
+          "sha256": "bbb5e4199538835d577b23f05aa4486b7020554226324781af8f18a6773dab9d",
+          "bytes": 10189681721
+        },
+        "windows": {
+          "r2_key": "v1.5.2/DoBi-windows-v1.5.2.zip",
+          "sha256": "eb97919be4295318f5d1fddfcdea9e6e173e637328ab913096f40fa482375985",
+          "bytes": 11798751607
+        },
+        "windows-ssd": {
+          "r2_key": "v1.5.2/DoBi-windows-portable-ssd-v1.5.2.zip",
+          "sha256": "0c55fe411110c377ddf765e6c96dec573b27f5f9efdcf459d3e18d0f761f860c",
+          "bytes": 11798751607
         }
       },
       "upgrade_tool": { "mac": null, "windows": null }

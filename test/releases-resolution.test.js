@@ -39,6 +39,29 @@ const V151 = {
   },
 };
 
+const V152 = {
+  mac: {
+    r2_key: "v1.5.2/DoBi-darwin-v1.5.2.zip",
+    sha256: "44b21104823722b024fbf6f76fa00515db178bceebef1bf871d28afb22023943",
+    bytes: 10189681721,
+  },
+  "mac-ssd": {
+    r2_key: "v1.5.2/DoBi-darwin-portable-ssd-v1.5.2.zip",
+    sha256: "bbb5e4199538835d577b23f05aa4486b7020554226324781af8f18a6773dab9d",
+    bytes: 10189681721,
+  },
+  windows: {
+    r2_key: "v1.5.2/DoBi-windows-v1.5.2.zip",
+    sha256: "eb97919be4295318f5d1fddfcdea9e6e173e637328ab913096f40fa482375985",
+    bytes: 11798751607,
+  },
+  "windows-ssd": {
+    r2_key: "v1.5.2/DoBi-windows-portable-ssd-v1.5.2.zip",
+    sha256: "0c55fe411110c377ddf765e6c96dec573b27f5f9efdcf459d3e18d0f761f860c",
+    bytes: 11798751607,
+  },
+};
+
 function legacyObjectKey(edition, release) {
   const keys = {
     mac: `v${release}/DoBi-darwin-v${release}.zip`,
@@ -132,16 +155,26 @@ describe("committed releases.json", () => {
     assert.strictEqual(config.GRANDFATHER_LINE, m.grandfather_line || "1.5");
   });
 
-  test("only 1.5.1 is shipped (no verifiable 1.4.2 or 1.5.0 hashes in repo)", () => {
+  test("1.5.2 edition keys, sha256, and bytes match shipped release", () => {
     const m = loadManifest();
-    assert.deepStrictEqual(m.releases.map((r) => r.version), ["1.5.1"]);
+    const r = m.releases.find((x) => x.version === "1.5.2");
+    assert.ok(r);
+    assert.strictEqual(m.current, "1.5.2");
+    for (const ed of EDITION_IDS) {
+      assert.deepStrictEqual(r.editions[ed], V152[ed]);
+    }
+  });
+
+  test("only 1.5.1 and 1.5.2 are shipped (no verifiable 1.4.2 or 1.5.0 hashes in repo)", () => {
+    const m = loadManifest();
+    assert.deepStrictEqual(m.releases.map((r) => r.version), ["1.5.1", "1.5.2"]);
   });
 });
 
 describe("resolveVersion (slice 1a guards)", () => {
   const cfg = { grandfatherLine: "1.5", updatesLaunchedAt: null };
 
-  test("fake 1.6.0 in manifest: 1.4.2 and 1.5.1 buyers stay on 1.5.1", () => {
+  test("fake 1.6.0 in manifest: 1.4.2 and 1.5.1 buyers stay on the 1.5 line (1.5.2)", () => {
     const manifest = fixtureWith160();
     for (const release of ["1.4.2", "1.5.1"]) {
       const session = { metadata: { release }, created: 1_700_000_000 };
@@ -153,8 +186,8 @@ describe("resolveVersion (slice 1a guards)", () => {
         baseLine,
         updates: { state: "none" },
       });
-      assert.strictEqual(resolved.ok && resolved.version, "1.5.1");
-      assert.strictEqual(resolved.r2_key, V151.windows.r2_key);
+      assert.strictEqual(resolved.ok && resolved.version, "1.5.2");
+      assert.strictEqual(resolved.r2_key, V152.windows.r2_key);
     }
   });
 
