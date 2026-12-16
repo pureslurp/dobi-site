@@ -1,10 +1,12 @@
 /**
- * POST /api/create-updates-session { from: "cs_…" }
+ * POST /api/create-updates-session { from: "cs_…", t? }
  * Standalone DoBi Updates subscription (7-day $29 add after a digital or SSD base order).
+ * Optional `t` is the key-email signed offer (`<x>.<sig>`, u1 HMAC); `{from}` alone uses session age.
  */
 const { baseUrl } = require("./_lib/base-url");
 const { reportError } = require("./_lib/error-reporter");
 const { updatesEnabled } = require("./_digital/digital-config");
+const { verifyUpdatesAddToken } = require("./_digital/link-token");
 const {
   updatesPriceEnv,
   updatesCouponEnv,
@@ -54,6 +56,25 @@ function makeHandler(StripeCtor, { report = reportError } = {}) {
       return res.status(400).json({ error: "Invalid request" });
     }
 
+    const nowUnix = Math.floor(Date.now() / 1000);
+    let offerExpiresAt = null;
+    const rawToken = body.t;
+    if (rawToken != null && rawToken !== "") {
+      if (typeof rawToken !== "string") {
+        return res.status(400).json({ error: "Invalid request" });
+      }
+      const linkSecret = process.env.DOWNLOAD_LINK_SECRET;
+      if (!linkSecret) {
+        console.error("create-updates-session: DOWNLOAD_LINK_SECRET missing for signed add link");
+        return res.status(500).json({ error: GENERIC_ERROR });
+      }
+      const tok = verifyUpdatesAddToken(from, rawToken, linkSecret, nowUnix);
+      if (!tok.ok) {
+        return res.status(400).json({ error: "Invalid request" });
+      }
+      offerExpiresAt = tok.expiresAt;
+    }
+
     const priceId = process.env[updatesPriceEnv()];
     if (!priceId || !priceId.startsWith("price_")) {
       console.error("create-updates-session: updates price env missing or malformed");
@@ -63,7 +84,7 @@ function makeHandler(StripeCtor, { report = reportError } = {}) {
 
     const stripe = new StripeCtor(secret, { apiVersion: API_VERSION });
     try {
-      const validated = await validateBaseForUpdatesAdd(stripe, from);
+      const validated = await validateBaseForUpdatesAdd(stripe, from, { nowUnix, offerExpiresAt });
       if (!validated.ok) {
         return res.status(validated.status).json({ error: validated.error });
       }

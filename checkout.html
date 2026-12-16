@@ -193,7 +193,9 @@
     var qs = new URLSearchParams(window.location.search);
     if (qs.get("updates") !== "add") return null;
     var from = qs.get("from");
-    return typeof from === "string" && from.indexOf("cs_") === 0 ? from : null;
+    if (typeof from !== "string" || from.indexOf("cs_") !== 0) return null;
+    var t = qs.get("t");
+    return { from: from, t: typeof t === "string" ? t : "" };
   }
 
   function showEl(id, on) {
@@ -287,7 +289,9 @@
     });
   }
 
-  var updatesAddFrom = parseUpdatesAddFrom();
+  var updatesAddRequest = parseUpdatesAddFrom();
+  var updatesAddFrom = updatesAddRequest && updatesAddRequest.from;
+  var updatesAddToken = updatesAddRequest && updatesAddRequest.t;
   var updatesAttach = false;
   var siteUpdatesEnabled = false;
 
@@ -296,7 +300,11 @@
       return fetch("/api/create-updates-session", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ from: updatesAddFrom }),
+        body: JSON.stringify(
+          updatesAddToken
+            ? { from: updatesAddFrom, t: updatesAddToken }
+            : { from: updatesAddFrom }
+        ),
       }).then(function (res) {
         return res.json().then(function (data) {
           if (!res.ok || !data.clientSecret) {

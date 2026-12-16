@@ -15,7 +15,9 @@ const updatesSession = require("../api/create-updates-session");
 const embeddedSession = require("../api/create-embedded-session");
 const { StripeSessionEntitlements } = require("../api/_digital/entitlement");
 const download = require("../api/download");
-const { linkToken } = require("../api/_digital/link-token");
+const {
+  linkToken, verifyUpdatesAddToken, formatUpdatesAddToken,
+} = require("../api/_digital/link-token");
 const {
   withinAddWindow,
   validateBaseForUpdatesAdd,
@@ -241,6 +243,20 @@ describe("combined digital session params", () => {
   });
 });
 
+describe("updates add link token (u1)", () => {
+  test("PA contract test vector", () => {
+    const secret = "example-secret";
+    const cs = "cs_test_a1B2c3";
+    const x = 1798038000;
+    const t = "1798038000.aPR2vTF9zacoWo1B6k3L4rw_EvJDSRjsm-vVwwjwQeY";
+    assert.strictEqual(formatUpdatesAddToken(secret, cs, x), t);
+    const ok = verifyUpdatesAddToken(cs, t, secret, x);
+    assert.deepStrictEqual(ok, { ok: true, sessionId: cs, expiresAt: x });
+    assert.strictEqual(verifyUpdatesAddToken(cs, t, secret, x + 1).reason, "expired");
+    assert.strictEqual(verifyUpdatesAddToken(cs, t + "x", secret, x).reason, "bad_token");
+  });
+});
+
 describe("7-day add window", () => {
   test("edges at ±60s", () => {
     const created = 1_000_000;
@@ -289,30 +305,32 @@ describe("entitlement subscription and void branches", () => {
     assert.strictEqual(v.allowed, false);
     assert.strictEqual(v.reason, "refunded");
   });
-  test("updates_void treated as no Updates", async () => {
-    const session = {
-      id: "cs_d",
-      status: "complete",
-      payment_status: "paid",
-      mode: "payment",
-      customer: "cus_1",
-      metadata: { product_line: "digital", edition: "mac", release: "1.5.1" },
-      payment_intent: { id: "pi_1", latest_charge: { refunded: false, disputed: false } },
-      created: 1,
-    };
-    const { FakeStripe } = fakeStripeCtor({
-      retrieveResult: session,
-      subscriptionsList: {
-        data: [{
-          id: "sub_u", status: "active", metadata: { product_line: "updates", updates_void: "refunded" },
-        }],
-      },
-    });
-    const v = await new StripeSessionEntitlements(new FakeStripe("k")).check({
-      subject: { type: "checkout_session", id: "cs_d" },
-      asset: { kind: "base", edition: "mac" },
-    });
-    assert.strictEqual(v.updates.state, "none");
+  test("any updates_void value clears Updates (refunded, base_refunded, dispute_lost)", async () => {
+    for (const voidReason of ["refunded", "base_refunded", "dispute_lost", "custom"]) {
+      const session = {
+        id: "cs_d",
+        status: "complete",
+        payment_status: "paid",
+        mode: "payment",
+        customer: "cus_1",
+        metadata: { product_line: "digital", edition: "mac", release: "1.5.1" },
+        payment_intent: { id: "pi_1", latest_charge: { refunded: false, disputed: false } },
+        created: 1,
+      };
+      const { FakeStripe } = fakeStripeCtor({
+        retrieveResult: session,
+        subscriptionsList: {
+          data: [{
+            id: "sub_u", status: "active", metadata: { product_line: "updates", updates_void: voidReason },
+          }],
+        },
+      });
+      const v = await new StripeSessionEntitlements(new FakeStripe("k")).check({
+        subject: { type: "checkout_session", id: "cs_d" },
+        asset: { kind: "base", edition: "mac" },
+      });
+      assert.strictEqual(v.updates.state, "none", voidReason);
+    }
   });
 });
 

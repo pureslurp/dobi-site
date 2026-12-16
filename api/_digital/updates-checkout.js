@@ -82,7 +82,7 @@ async function chargeFromPaymentIntent(stripe, paymentIntentId) {
  * @returns {Promise<{ ok: true, session, edition, ownerKind, baseLine, firstYear: boolean }
  *                  | { ok: false, status: number, error: string }>}
  */
-async function validateBaseForUpdatesAdd(stripe, sessionId, { nowUnix } = {}) {
+async function validateBaseForUpdatesAdd(stripe, sessionId, { nowUnix, offerExpiresAt } = {}) {
   const now = nowUnix != null ? nowUnix : Math.floor(Date.now() / 1000);
   let session;
   try {
@@ -111,7 +111,11 @@ async function validateBaseForUpdatesAdd(stripe, sessionId, { nowUnix } = {}) {
     return { ok: false, status: 400, error: "Invalid request" };
   }
 
-  if (!withinAddWindow(session.created, now)) {
+  if (offerExpiresAt != null) {
+    if (now > offerExpiresAt) {
+      return { ok: false, status: 400, error: "Invalid request" };
+    }
+  } else if (!withinAddWindow(session.created, now)) {
     return { ok: false, status: 400, error: "Invalid request" };
   }
 

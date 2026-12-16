@@ -40,4 +40,46 @@ function verifyLink(query, secret, nowSeconds = Math.floor(Date.now() / 1000)) {
   return { ok: true, sessionId: s, edition: e, expiresAt };
 }
 
-module.exports = { linkToken, verifyLink };
+const UPDATES_ADD_VERSION = "u1";
+
+function updatesAddSig(secret, sessionId, expiresAt) {
+  const msg = `${UPDATES_ADD_VERSION}|${sessionId}|${Math.trunc(Number(expiresAt))}`;
+  return crypto.createHmac("sha256", secret).update(msg).digest("base64url");
+}
+
+/** Wire form: `<expiresAt>.<sig>` for checkout `t` query / body. */
+function formatUpdatesAddToken(secret, sessionId, expiresAt) {
+  const x = Math.trunc(Number(expiresAt));
+  return `${x}.${updatesAddSig(secret, sessionId, x)}`;
+}
+
+/**
+ * Key-email add link token. Refuses when nowSeconds > expiresAt.
+ * @returns {{ ok: true, sessionId: string, expiresAt: number }
+ *            | { ok: false, reason: "malformed" | "bad_token" | "expired" }}
+ */
+function verifyUpdatesAddToken(sessionId, token, secret, nowSeconds = Math.floor(Date.now() / 1000)) {
+  if (!secret || typeof sessionId !== "string" || !/^cs_[A-Za-z0-9_]+$/.test(sessionId)
+    || typeof token !== "string" || !token) {
+    return { ok: false, reason: "malformed" };
+  }
+  const dot = token.indexOf(".");
+  if (dot <= 0) return { ok: false, reason: "malformed" };
+  const xStr = token.slice(0, dot);
+  const sig = token.slice(dot + 1);
+  if (!/^\d{1,12}$/.test(xStr) || !sig) return { ok: false, reason: "malformed" };
+  const expiresAt = Number(xStr);
+  const expected = Buffer.from(updatesAddSig(secret, sessionId, expiresAt));
+  const given = Buffer.from(sig);
+  if (expected.length !== given.length || !crypto.timingSafeEqual(expected, given)) {
+    return { ok: false, reason: "bad_token" };
+  }
+  if (nowSeconds > expiresAt) {
+    return { ok: false, reason: "expired", sessionId, expiresAt };
+  }
+  return { ok: true, sessionId, expiresAt };
+}
+
+module.exports = {
+  linkToken, verifyLink, updatesAddSig, formatUpdatesAddToken, verifyUpdatesAddToken,
+};
