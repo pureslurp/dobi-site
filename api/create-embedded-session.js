@@ -12,6 +12,7 @@
 const { baseUrl } = require("./_lib/base-url");
 const { buildDummyShippingOptions } = require("./_lib/checkout-shipping");
 const { reportError } = require("./_lib/error-reporter");
+const { updatesEnabled } = require("./_digital/digital-config");
 
 function parseBody(req) {
   let body = req.body;
@@ -38,7 +39,7 @@ function buildSessionParams(platform, priceId, origin) {
     shipping_address_collection: { allowed_countries: ["US"] },
     shipping_options: buildDummyShippingOptions(),
     return_url: `${origin}/order-success.html?session_id={CHECKOUT_SESSION_ID}`,
-    metadata: { platform },
+    metadata: updatesEnabled() ? { platform, product_line: "ssd" } : { platform },
   };
 }
 

@@ -22,8 +22,14 @@ const {
   CURRENT_RELEASE,
   isEdition,
   digitalCheckoutEnabled,
+  updatesEnabled,
 } = require("./_digital/digital-config");
 const { lineOf } = require("./_digital/releases");
+const {
+  updatesPriceEnv,
+  updatesCouponEnv,
+  buildCombinedDigitalSessionParams,
+} = require("./_digital/updates-checkout");
 
 const API_VERSION = "2026-03-25.dahlia";
 // Shown to buyers; config details go to the server log only.
@@ -115,7 +121,12 @@ async function resolvePromotionCodeId(stripe, raw) {
   }
 }
 
-function buildSessionParams(edition, priceId, origin, discount) {
+function buildSessionParams(edition, priceId, origin, discount, { attachUpdates = false, updatesPriceId, updatesCouponId } = {}) {
+  if (attachUpdates && updatesPriceId && updatesCouponId) {
+    return buildCombinedDigitalSessionParams(
+      edition, priceId, updatesPriceId, updatesCouponId, origin
+    );
+  }
   const cfg = EDITIONS[edition];
   const metadata = {
     edition,
@@ -179,6 +190,16 @@ function makeHandler(StripeCtor, { report = reportError } = {}) {
       return res.status(400).json({ error: "Invalid edition" });
     }
 
+    const wantsUpdates = body.updates === true || body.updates === "true" || body.updates === 1;
+    if (wantsUpdates) {
+      if (!updatesEnabled()) {
+        return res.status(400).json({ error: "Invalid request" });
+      }
+      if (typeof body.code === "string" && body.code.trim() !== "") {
+        return res.status(400).json({ error: "Invalid request" });
+      }
+    }
+
     const priceEnv = EDITIONS[edition].priceEnv;
     const priceId = process.env[priceEnv];
     if (!priceId || !priceId.startsWith("price_")) {
@@ -186,20 +207,39 @@ function makeHandler(StripeCtor, { report = reportError } = {}) {
       return res.status(500).json({ error: GENERIC_ERROR });
     }
 
+    const attachUpdates = wantsUpdates && updatesEnabled();
+    let updatesPriceId;
+    let updatesCouponId;
+    if (attachUpdates) {
+      updatesPriceId = process.env[updatesPriceEnv()];
+      updatesCouponId = process.env[updatesCouponEnv()];
+      if (!updatesPriceId || !updatesPriceId.startsWith("price_")
+        || !updatesCouponId || !updatesCouponId.trim()) {
+        console.error("create-digital-session: Updates Stripe env missing or malformed");
+        return res.status(500).json({ error: GENERIC_ERROR });
+      }
+    }
+
     const stripe = new StripeCtor(secret, { apiVersion: API_VERSION });
     try {
-      const discount = await resolvePromotionCodeId(stripe, body.code);
+      const discount = attachUpdates ? null : await resolvePromotionCodeId(stripe, body.code);
       const session = await stripe.checkout.sessions.create(
-        buildSessionParams(edition, priceId, baseUrl(req), discount)
+        buildSessionParams(edition, priceId, baseUrl(req), discount, {
+          attachUpdates,
+          updatesPriceId,
+          updatesCouponId: updatesCouponId && updatesCouponId.trim(),
+        })
       );
       if (!session.client_secret) {
         console.error("create-digital-session: session has no client_secret");
         return res.status(500).json({ error: GENERIC_ERROR });
       }
-      return res.status(200).json({
+      const payload = {
         clientSecret: session.client_secret,
         allowedCountries: ALLOWED_COUNTRIES,
-      });
+      };
+      if (updatesEnabled()) payload.updatesOffer = true;
+      return res.status(200).json(payload);
     } catch (err) {
       console.error("create-digital-session: Stripe error -", err && err.message,
         "code:", err && err.code, "type:", err && err.type);

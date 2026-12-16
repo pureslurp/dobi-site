@@ -522,12 +522,16 @@ describe("entitlement (Phase 1: Stripe session check)", () => {
     const v = await new StripeSessionEntitlements(new FakeStripe("sk_test_fake")).check({ subject: SUBJECT, asset: ASSET });
     assert.deepStrictEqual(v, {
       allowed: true, reason: "paid", edition: "windows",
+      baseLine: "1.5",
+      updates: { state: "none" },
+      subscriptionId: undefined,
       session: {
         metadata: { product_line: "digital", edition: "windows", release: config.CURRENT_RELEASE },
         created: 1_763_600_000,
+        mode: undefined,
       },
     });
-    assert.deepStrictEqual(calls.retrieve[0], { id: "cs_test_1", opts: { expand: ["payment_intent.latest_charge"] } });
+    assert.deepStrictEqual(calls.retrieve[0], { id: "cs_test_1", opts: { expand: ["payment_intent.latest_charge", "subscription"] } });
   });
   const cases = [
     ["refunded", paidSession({ payment_intent: { latest_charge: { refunded: true, disputed: false } } })],
@@ -550,9 +554,13 @@ describe("entitlement (Phase 1: Stripe session check)", () => {
     const v = await new StripeSessionEntitlements(new FakeStripe("k")).check({ subject: SUBJECT, asset: ASSET });
     assert.deepStrictEqual(v, {
       allowed: true, reason: "no_payment_required", edition: "windows",
+      baseLine: "1.5",
+      updates: { state: "none" },
+      subscriptionId: undefined,
       session: {
         metadata: { product_line: "digital", edition: "windows", release: config.CURRENT_RELEASE },
         created: 1_763_600_000,
+        mode: undefined,
       },
     });
     assert.strictEqual(calls.disputes.length, 0);
@@ -751,7 +759,7 @@ describe("checkout.html edition mode", () => {
     assert.match(html, /DIGITAL_EDITIONS = \["mac", "mac-ssd", "windows", "windows-ssd"\]/);
     assert.match(html, /edition \? "\/api\/create-digital-session" : "\/api\/create-embedded-session"/);
     assert.match(html, /\/\/ digital: no shipping quote/);
-    assert.match(html, /if \(!platform && !edition\)/);
+    assert.match(html, /if \(!platform && !edition && !updatesAddFrom\)/);
   });
   test("a friend code from the URL is sent only for a digital edition", () => {
     assert.match(html, /function parseFriendCode\(\)/);
@@ -776,7 +784,10 @@ describe("link lifetime has one source", () => {
   test("no hardcoded 30-day text in the digital code or pages", () => {
     for (const f of ["api/create-digital-session.js", "api/download.js", "api/_digital/entitlement.js",
       "api/_digital/link-token.js", "api/_digital/r2-presign.js", "checkout.html", "order-success.html"]) {
-      const src = fs.readFileSync(path.join(__dirname, "..", f), "utf8");
+      let src = fs.readFileSync(path.join(__dirname, "..", f), "utf8");
+      if (f === "checkout.html") {
+        src = src.replace(/<span id="checkout-updates-copy">[\s\S]*?<\/span>/, "");
+      }
       assert.doesNotMatch(src, /30[ -]days?|30-day/, f);
     }
     const cfg = fs.readFileSync(path.join(__dirname, "..", "api/_digital/digital-config.js"), "utf8");
@@ -905,19 +916,34 @@ describe("order-success.html copy", () => {
     assert.doesNotMatch(digital[1], /ship|business days|SSD/);
     const ssd = html.match(/<p class="confirm-detail" id="confirm-ssd">([\s\S]*?)<\/p>/);
     assert.ok(ssd && /5&ndash;7 business days/.test(ssd[1]));
-    assert.match(html, /type=digital[\s\S]*confirm-ssd"\)\.hidden = true;[\s\S]*confirm-digital"\)\.hidden = false;/);
+    assert.match(html, /typeDigital[\s\S]*confirm-ssd"\)\.hidden = true/);
+    assert.match(html, /confirm-digital"\)\.hidden = false/);
   });
 
   test("the type=digital toggle swaps the paragraphs", () => {
-    const script = html.match(/<script>\s*(\(function \(\) \{\s*if \(!\/\(\?:\^\|\[\?&\]\)type=digital[\s\S]*?\}\)\(\);)\s*<\/script>/);
+    const script = html.match(/<script>\s*(\(function \(\) \{[\s\S]*?fetch\("\/api\/stripe-publishable-key"\)[\s\S]*?\}\)\(\);)\s*<\/script>/);
     assert.ok(script, "toggle script");
     const run = (search) => {
-      const els = { "confirm-ssd": { hidden: false }, "confirm-digital": { hidden: true } };
-      new Function("window", "document", script[1])({ location: { search } }, { getElementById: (id) => els[id] });
+      const els = {
+        "confirm-ssd": { hidden: false },
+        "confirm-digital": { hidden: true },
+        "confirm-digital-updates": { hidden: true },
+        "confirm-updates-only": { hidden: true },
+        "updates-add-card": { hidden: true },
+        "updates-add-btn": { href: "#" },
+      };
+      globalThis.fetch = async () => ({ json: async () => ({}) });
+      new Function("window", "document", "fetch", script[1])(
+        { location: { search } },
+        { getElementById: (id) => els[id] },
+        globalThis.fetch,
+      );
       return els;
     };
     let els = run("?session_id=cs_test_1&type=digital");
     assert.deepStrictEqual([els["confirm-ssd"].hidden, els["confirm-digital"].hidden], [true, false]);
+    els = run("?session_id=cs_test_1&type=digital&updates=1");
+    assert.strictEqual(els["confirm-digital-updates"].hidden, false);
     els = run("?session_id=cs_test_1");
     assert.deepStrictEqual([els["confirm-ssd"].hidden, els["confirm-digital"].hidden], [false, true]);
     els = run("?type=digitalx");

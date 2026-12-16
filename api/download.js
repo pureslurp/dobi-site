@@ -1,23 +1,16 @@
 /**
  * GET /download?s=<cs_...>&e=<edition>&x=<expiry>&t=<token>
  * (rewritten to /api/download in vercel.json)
- *
- * 1. Verify the HMAC link token and expiry (api/_digital/link-token.js).
- * 2. Ask the entitlement service whether this purchase may download the
- *    edition (Phase 1: live Stripe check; api/_digital/entitlement.js).
- * 3. 302 to a short-lived presigned R2 URL (api/_digital/r2-presign.js).
- *
- * Env: DOWNLOAD_LINK_SECRET, STRIPE_SECRET_KEY, R2_ACCOUNT_ID,
- *      R2_ACCESS_KEY_ID, R2_SECRET_ACCESS_KEY, R2_BUCKET.
  */
 const { verifyLink } = require("./_digital/link-token");
 const { presignR2Get } = require("./_digital/r2-presign");
 const { StripeSessionEntitlements } = require("./_digital/entitlement");
 const {
   LINK_TTL_DAYS, PRESIGN_TTL_SECONDS, isEdition,
-  GRANDFATHER_LINE, UPDATES_LAUNCHED_AT,
+  GRANDFATHER_LINE, UPDATES_LAUNCHED_AT, updatesEnabled,
 } = require("./_digital/digital-config");
-const { loadManifest, effectiveBaseLine, resolveVersion } = require("./_digital/releases");
+const releases = require("./_digital/releases");
+const { effectiveBaseLine, resolveVersion, lineOf, compareLine } = releases;
 
 const API_VERSION = "2026-03-25.dahlia";
 const SUPPORT = 'Reply to your license email or <a href="/contact.html">contact us</a>';
@@ -44,13 +37,53 @@ function page(res, key) {
 <a href="/" class="btn">Back to home</a></div></div></main></body></html>`);
 }
 
+function interstitialPage(res, continueUrl, version) {
+  res.statusCode = 200;
+  res.setHeader("Content-Type", "text/html; charset=utf-8");
+  res.setHeader("Cache-Control", "no-store");
+  res.setHeader("X-Robots-Tag", "noindex");
+  res.end(`<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+<title>Confirm download — DoBi</title><link rel="stylesheet" href="/static/style.css"></head>
+<body><main class="confirm"><div class="wrap"><div class="confirm-card">
+<h1>Download DoBi ${version}</h1>
+<p class="confirm-detail">This version is newer than your original purchase line. Click below to start your download.</p>
+<a href="${continueUrl}" class="btn">Download DoBi ${version}</a>
+</div></div></main></body></html>`);
+}
+
 function queryOf(req) {
   if (req.query && typeof req.query === "object") return req.query;
   const u = new URL(req.url || "/", "http://localhost");
   return Object.fromEntries(u.searchParams.entries());
 }
 
-function makeHandler({ Stripe, presign = presignR2Get, now = () => new Date(), entitlementsFor } = {}) {
+function upgradeMark(version, isoTime) {
+  return `${version}@${isoTime}`;
+}
+
+function isBeyondBaseLine(version, baseLine) {
+  return compareLine(lineOf(version), baseLine) > 0;
+}
+
+async function writeUpgradeLog(stripe, subscriptionId, version, nowDate) {
+  if (!subscriptionId) return true;
+  const iso = nowDate.toISOString();
+  const mark = upgradeMark(version, iso);
+  const sub = await stripe.subscriptions.retrieve(subscriptionId);
+  const meta = { ...(sub.metadata || {}) };
+  if (!meta.upgrade_downloaded) meta.upgrade_downloaded = mark;
+  meta.upgrade_last = mark;
+  await stripe.subscriptions.update(subscriptionId, { metadata: meta });
+  return true;
+}
+
+function loadManifest() {
+  return releases.loadManifest();
+}
+
+function makeHandler({ Stripe, presign = presignR2Get, now = () => new Date(), entitlementsFor, manifestLoader } = {}) {
+  const getManifest = manifestLoader || loadManifest;
   const makeEntitlements = entitlementsFor || ((secret) =>
     new StripeSessionEntitlements(new Stripe(secret, { apiVersion: API_VERSION })));
 
@@ -61,11 +94,16 @@ function makeHandler({ Stripe, presign = presignR2Get, now = () => new Date(), e
       return res.end();
     }
     const env = process.env;
+    if (env.DOWNLOAD_DRY_RUN === "1" && env.VERCEL_ENV === "production") {
+      return page(res, "unavailable");
+    }
+
     const secret = env.DOWNLOAD_LINK_SECRET;
     if (!secret) return page(res, "unavailable");
 
     const nowDate = now();
-    const link = verifyLink(queryOf(req), secret, Math.floor(nowDate.getTime() / 1000));
+    const q = queryOf(req);
+    const link = verifyLink(q, secret, Math.floor(nowDate.getTime() / 1000));
     if (!link.ok) return page(res, link.reason);
     if (!isEdition(link.edition)) return page(res, "malformed");
 
@@ -93,21 +131,66 @@ function makeHandler({ Stripe, presign = presignR2Get, now = () => new Date(), e
       return page(res, "denied");
     }
 
-    const manifest = loadManifest();
-    const baseLine = effectiveBaseLine(verdict.session, {
-      grandfatherLine: GRANDFATHER_LINE,
-      updatesLaunchedAt: UPDATES_LAUNCHED_AT,
-    });
+    const manifest = getManifest();
+    const flagOn = updatesEnabled();
+    const baseLine = flagOn && verdict.baseLine
+      ? verdict.baseLine
+      : effectiveBaseLine(verdict.session, {
+        grandfatherLine: GRANDFATHER_LINE,
+        updatesLaunchedAt: UPDATES_LAUNCHED_AT,
+      });
+    const updates = flagOn && verdict.updates ? verdict.updates : { state: "none" };
     const resolved = resolveVersion({
       manifest,
       edition: link.edition,
       baseLine,
-      updates: { state: "none" },
+      updates,
     });
     if (!resolved.ok) {
       console.warn("download: unavailable", link.sessionId, link.edition, baseLine);
       return page(res, "unavailable");
     }
+
+    if (env.DOWNLOAD_DRY_RUN === "1") {
+      res.statusCode = 200;
+      res.setHeader("Content-Type", "application/json");
+      res.setHeader("Cache-Control", "no-store");
+      res.end(JSON.stringify({
+        version: resolved.version,
+        baseLine,
+        updates,
+        r2_key: resolved.r2_key,
+      }));
+      return;
+    }
+
+    const beyond = flagOn && isBeyondBaseLine(resolved.version, baseLine);
+    const go = q.go === "1" || q.go === 1;
+    const isHead = req.method === "HEAD";
+
+    if (beyond && !go) {
+      if (isHead) {
+        res.statusCode = 200;
+        res.setHeader("Cache-Control", "no-store");
+        return res.end();
+      }
+      const u = new URL(req.url || "/", "http://localhost");
+      u.searchParams.set("go", "1");
+      return interstitialPage(res, `${u.pathname}${u.search}`, resolved.version);
+    }
+
+    if (beyond && go && !isHead && flagOn && verdict.subscriptionId) {
+      try {
+        const stripe = new Stripe(stripeKey, { apiVersion: API_VERSION });
+        await writeUpgradeLog(stripe, verdict.subscriptionId, resolved.version, nowDate);
+      } catch (err) {
+        console.error("download: upgrade log failed -", err && err.message);
+        return page(res, "unavailable");
+      }
+    } else if (beyond && go && !isHead && flagOn && !verdict.subscriptionId) {
+      return page(res, "unavailable");
+    }
+
     const key = resolved.r2_key;
     const url = presign({
       ...r2,
@@ -126,3 +209,6 @@ function makeHandler({ Stripe, presign = presignR2Get, now = () => new Date(), e
 
 module.exports = makeHandler({ Stripe: require("stripe") });
 module.exports.makeHandler = makeHandler;
+module.exports.isBeyondBaseLine = isBeyondBaseLine;
+module.exports.writeUpgradeLog = writeUpgradeLog;
+module.exports.upgradeMark = upgradeMark;

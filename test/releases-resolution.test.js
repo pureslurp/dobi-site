@@ -244,7 +244,7 @@ describe("download.js static guard", () => {
 });
 
 describe("Vercel serverless function count", () => {
-  test("at most 12 counted .js files directly under api/ (expected 6)", () => {
+  test("at most 12 counted .js files directly under api/ (expected 7)", () => {
     const apiRoot = path.join(__dirname, "../api");
     const counted = [];
     for (const name of fs.readdirSync(apiRoot)) {
@@ -253,7 +253,7 @@ describe("Vercel serverless function count", () => {
       counted.push(name);
     }
     assert.ok(counted.length <= 12, counted.join(", "));
-    assert.strictEqual(counted.length, 6, counted.join(", "));
+    assert.strictEqual(counted.length, 7, counted.join(", "));
     assert.ok(!fs.existsSync(path.join(apiRoot, "lib")));
     assert.ok(fs.existsSync(path.join(apiRoot, "_lib")));
   });
