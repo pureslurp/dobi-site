@@ -236,9 +236,16 @@ function makeHandler(StripeCtor, { report = reportError } = {}) {
           const created = Number(session.created) || Math.floor(Date.now() / 1000);
           const offerX = created + UPDATES_ADD_WINDOW_DAYS * 86400;
           const addT = formatUpdatesAddToken(linkSecret, session.id, offerX);
-          await stripe.checkout.sessions.update(session.id, {
-            return_url: `${origin}/order-success.html?session_id=${session.id}&type=digital&add_t=${encodeURIComponent(addT)}`,
-          });
+          try {
+            await stripe.checkout.sessions.update(session.id, {
+              return_url: `${origin}/order-success.html?session_id=${session.id}&type=digital&add_t=${encodeURIComponent(addT)}`,
+            });
+          } catch (updateErr) {
+            console.error(
+              "create-digital-session: add_t return_url update failed -",
+              updateErr && updateErr.message
+            );
+          }
         }
       }
       if (!session.client_secret) {

@@ -216,7 +216,7 @@ function buildStandaloneUpdatesSessionParams({
   }
   if (customerId) {
     params.customer = customerId;
-  } else   if (customerEmail) {
+  } else if (customerEmail) {
     params.customer_email = customerEmail;
   }
   return params;

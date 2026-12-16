@@ -12,7 +12,8 @@
 const { baseUrl } = require("./_lib/base-url");
 const { buildDummyShippingOptions } = require("./_lib/checkout-shipping");
 const { reportError } = require("./_lib/error-reporter");
-const { updatesEnabled } = require("./_digital/digital-config");
+const { updatesEnabled, UPDATES_ADD_WINDOW_DAYS } = require("./_digital/digital-config");
+const { formatUpdatesAddToken } = require("./_digital/link-token");
 
 function parseBody(req) {
   let body = req.body;
@@ -94,6 +95,25 @@ function makeHandler(StripeCtor) {
       const session = await stripe.checkout.sessions.create(
         buildSessionParams(platform, priceId, origin)
       );
+
+      if (updatesEnabled() && session.id) {
+        const linkSecret = process.env.DOWNLOAD_LINK_SECRET;
+        if (linkSecret) {
+          const created = Number(session.created) || Math.floor(Date.now() / 1000);
+          const offerX = created + UPDATES_ADD_WINDOW_DAYS * 86400;
+          const addT = formatUpdatesAddToken(linkSecret, session.id, offerX);
+          try {
+            await stripe.checkout.sessions.update(session.id, {
+              return_url: `${origin}/order-success.html?session_id=${session.id}&add_t=${encodeURIComponent(addT)}`,
+            });
+          } catch (updateErr) {
+            console.error(
+              "create-embedded-session: add_t return_url update failed -",
+              updateErr && updateErr.message
+            );
+          }
+        }
+      }
 
       if (!session.client_secret) {
         console.error("create-embedded-session: missing client_secret");

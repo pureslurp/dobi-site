@@ -10,6 +10,7 @@ const {
   loadManifest,
   lineOf,
   compareSemver,
+  lineStart,
   effectiveBaseLine,
   resolveVersion,
   EDITION_IDS,
@@ -189,6 +190,37 @@ describe("resolveVersion (slice 1a guards)", () => {
       });
       assert.strictEqual(resolved.ok && resolved.r2_key, legacyObjectKey(edition, release));
     }
+  });
+});
+
+describe("lineStart and lapsed resolveVersion", () => {
+  test("lineStart uses Date.parse when ISO strings disagree with lexicographic order", () => {
+    const manifest = {
+      releases: [
+        { version: "1.6.0", line: "1.6", released_at: "2027-10-01T00:00:00Z", editions: { mac: { r2_key: "a", sha256: "a".repeat(64) } } },
+        { version: "1.6.1", line: "1.6", released_at: "2027-02-01T00:00:00Z", editions: { mac: { r2_key: "b", sha256: "b".repeat(64) } } },
+      ],
+    };
+    assert.strictEqual(lineStart(manifest, "1.6"), "2027-02-01T00:00:00Z");
+  });
+
+  test("lapsed entitlement uses time-based line start, not string sort", () => {
+    const manifest = {
+      current: "1.6.1",
+      grandfather_line: "1.5",
+      releases: [
+        { version: "1.5.1", line: "1.5", released_at: "2026-12-14T04:41:42Z", editions: { mac: { r2_key: "p", sha256: "a".repeat(64) } } },
+        { version: "1.6.0", line: "1.6", released_at: "2027-01-01T00:00:00Z", editions: { mac: { r2_key: "o", sha256: "c".repeat(64) } } },
+        { version: "1.7.0", line: "1.7", released_at: "2027-12-01T00:00:00Z", editions: { mac: { r2_key: "n", sha256: "b".repeat(64) } } },
+      ],
+    };
+    const r = resolveVersion({
+      manifest,
+      edition: "mac",
+      baseLine: "1.5",
+      updates: { state: "lapsed", paidThrough: "2027-03-01T00:00:00Z" },
+    });
+    assert.strictEqual(r.ok && r.version, "1.6.0");
   });
 });
 

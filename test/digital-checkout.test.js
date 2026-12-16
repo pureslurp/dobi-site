@@ -773,7 +773,8 @@ describe("checkout.html edition mode", () => {
   test("US-only is an inline note: no full-page error, no error report", () => {
     const start = html.indexOf('checkoutForm.on("confirm"');
     const block = html.slice(start, html.indexOf("var shippingAddress", start));
-    assert.match(block, /setInlineMessage\("Digital editions are only available with a US billing address/);
+    assert.match(block, /Digital editions are only available with a US billing address/);
+    assert.match(block, /DoBi Updates checkout is only available with a US billing address/);
     assert.doesNotMatch(block, /showError|reportClientError/);
     assert.match(html, /id="checkout-inline-message"[^>]*role="alert"[^>]*hidden/);
     assert.doesNotMatch(html, /digital-country/);
@@ -898,10 +899,24 @@ describe("US-only block hands the form back (no stuck Pay spinner)", () => {
     const start = html.indexOf('checkoutForm.on("confirm"');
     const block = html.slice(start, html.indexOf("var shippingAddress", start));
     assert.match(block, /return lookup\.catch\(/);
-    assert.match(block, /setInlineMessage\("Digital editions[^"]*"\);\s*return CountryLib\.rejectConfirm\(event\);/);
+    assert.match(block, /updatesAddFrom[\s\S]*Digital editions/);
+    assert.match(block, /return CountryLib\.rejectConfirm\(event\);/);
     assert.match(block, /return proceedWithConfirm\(\);/);
     assert.match(html, /function proceedWithConfirm\(\) \{\s*return checkout\.loadActions\(\)/);
     assert.match(html, /return actions\.confirm\(\{ formConfirmEvent: event \}\)/);
+  });
+});
+
+describe("checkout.html bootstrap generation", () => {
+  test("ignores stale bootstrap on mount and in catch", () => {
+    const html = fs.readFileSync(path.join(__dirname, "..", "checkout.html"), "utf8");
+    assert.match(html, /if \(loadGeneration !== bootstrapGeneration\) return null/);
+    assert.match(html, /\.catch\(function \(err\) \{\s*if \(loadGeneration !== bootstrapGeneration\) return;/);
+  });
+
+  test("Updates add path sets allowedCountries from create-updates-session", () => {
+    const html = fs.readFileSync(path.join(__dirname, "..", "checkout.html"), "utf8");
+  assert.match(html, /if \(updatesAddFrom\)[\s\S]*allowedCountries = data\.allowedCountries/);
   });
 });
 
@@ -948,5 +963,60 @@ describe("order-success.html copy", () => {
     assert.deepStrictEqual([els["confirm-ssd"].hidden, els["confirm-digital"].hidden], [false, true]);
     els = run("?type=digitalx");
     assert.deepStrictEqual([els["confirm-ssd"].hidden, els["confirm-digital"].hidden], [false, true]);
+  });
+
+  test("updates add card hidden when flag off", () => {
+    const script = html.match(/<script>\s*(\(function \(\) \{[\s\S]*?fetch\("\/api\/stripe-publishable-key"\)[\s\S]*?\}\)\(\);)\s*<\/script>/)[1];
+    globalThis.fetch = async () => ({ json: async () => ({ updatesEnabled: false }) });
+    const els = { "confirm-ssd": { hidden: false }, "confirm-digital": { hidden: true }, "updates-add-card": { hidden: true }, "updates-add-btn": { textContent: "", href: "#" }, "updates-add-copy": { textContent: "" } };
+    new Function("window", "document", "fetch", script)(
+      { location: { search: "?session_id=cs_x&type=digital&add_t=tok" } },
+      { getElementById: (id) => els[id] },
+      globalThis.fetch,
+    );
+    assert.strictEqual(els["updates-add-card"].hidden, true);
+  });
+
+  test("updates add card hidden on ineligible preview", () => {
+    const script = html.match(/<script>\s*(\(function \(\) \{[\s\S]*?fetch\("\/api\/stripe-publishable-key"\)[\s\S]*?\}\)\(\);)\s*<\/script>/)[1];
+    globalThis.fetch = async (url, opts) => {
+      if (String(url).includes("stripe-publishable-key")) {
+        return { json: async () => ({ updatesEnabled: true }) };
+      }
+      return { ok: false, json: async () => ({ error: "Invalid request" }) };
+    };
+    const els = { "confirm-ssd": { hidden: true }, "confirm-digital": { hidden: false }, "updates-add-card": { hidden: true }, "updates-add-btn": { textContent: "Add", href: "#" }, "updates-add-copy": { textContent: "" } };
+    new Function("window", "document", "fetch", script)(
+      { location: { search: "?session_id=cs_x&type=digital&add_t=tok" } },
+      { getElementById: (id) => els[id] },
+      globalThis.fetch,
+    );
+    assert.strictEqual(els["updates-add-card"].hidden, true);
+  });
+
+  test("firstYear false shows $39 label on success card", async () => {
+    const script = html.match(/<script>\s*(\(function \(\) \{[\s\S]*?fetch\("\/api\/stripe-publishable-key"\)[\s\S]*?\}\)\(\);)\s*<\/script>/)[1];
+    globalThis.fetch = async (url) => {
+      if (String(url).includes("stripe-publishable-key")) {
+        return { json: async () => ({ updatesEnabled: true }) };
+      }
+      return { ok: true, json: async () => ({ firstYear: false }) };
+    };
+    const els = {
+      "confirm-ssd": { hidden: true },
+      "confirm-digital": { hidden: false },
+      "updates-add-card": { hidden: true },
+      "updates-add-btn": { textContent: "Add DoBi Updates for $29", href: "#" },
+      "updates-add-copy": { textContent: "$29" },
+    };
+    new Function("window", "document", "fetch", script)(
+      { location: { search: "?session_id=cs_x&type=digital&add_t=tok" } },
+      { getElementById: (id) => els[id] },
+      globalThis.fetch,
+    );
+    await new Promise((r) => { setTimeout(r, 30); });
+    assert.strictEqual(els["updates-add-card"].hidden, false);
+    assert.match(els["updates-add-btn"].textContent, /\$39/);
+    assert.match(els["updates-add-copy"].textContent, /\$39/);
   });
 });

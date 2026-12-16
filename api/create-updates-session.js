@@ -5,7 +5,7 @@
  */
 const { baseUrl } = require("./_lib/base-url");
 const { reportError } = require("./_lib/error-reporter");
-const { updatesEnabled } = require("./_digital/digital-config");
+const { updatesEnabled, ALLOWED_COUNTRIES } = require("./_digital/digital-config");
 const { verifyUpdatesAddToken } = require("./_digital/link-token");
 const {
   updatesPriceEnv,
@@ -97,7 +97,10 @@ function makeHandler(StripeCtor, { report = reportError } = {}) {
         return res.status(validated.status).json({ error: validated.error });
       }
       if (body.preview === true || body.preview === "true") {
-        return res.status(200).json({ firstYear: validated.firstYear });
+        return res.status(200).json({
+          firstYear: validated.firstYear,
+          allowedCountries: ALLOWED_COUNTRIES,
+        });
       }
       if (validated.firstYear && (!couponId || !couponId.trim())) {
         console.error("create-updates-session: coupon env missing for first-year offer");
@@ -124,7 +127,10 @@ function makeHandler(StripeCtor, { report = reportError } = {}) {
         console.error("create-updates-session: session has no client_secret");
         return res.status(500).json({ error: GENERIC_ERROR });
       }
-      return res.status(200).json({ clientSecret: session.client_secret });
+      return res.status(200).json({
+        clientSecret: session.client_secret,
+        allowedCountries: ALLOWED_COUNTRIES,
+      });
     } catch (err) {
       console.error("create-updates-session: Stripe error -", err && err.message);
       Promise.resolve(report({

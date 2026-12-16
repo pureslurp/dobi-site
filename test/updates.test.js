@@ -18,6 +18,9 @@ const {
   resolveUpdatesState,
   updatesLinePeriodEndIso,
   pickUpdatesSubscription,
+  isUpdatesInvoiceLine,
+  isUpdatesLineCovered,
+  updatesLineOnInvoice,
 } = require("../api/_digital/entitlement");
 const updatesSessionHandler = require("../api/create-updates-session");
 const download = require("../api/download");
@@ -101,6 +104,7 @@ function fakeStripeCtor(hooks = {}) {
           },
           update: async (id, params) => {
             calls.update.push({ id, params });
+            if (hooks.updateError) throw hooks.updateError;
             return hooks.updateResult || { id, client_secret: "cs_sec", ...params };
           },
         },
@@ -150,7 +154,10 @@ function fakeStripeCtor(hooks = {}) {
     }
     get creditNotes() {
       return {
-        list: async (params) => hooks.creditNotesList || { data: [] },
+        list: async (params) => {
+          if (typeof hooks.creditNotesList === "function") return hooks.creditNotesList(params);
+          return hooks.creditNotesList || { data: [] };
+        },
       };
     }
     get disputes() {
@@ -160,6 +167,39 @@ function fakeStripeCtor(hooks = {}) {
     }
   }
   return { FakeStripe, calls };
+}
+
+function paidUpdatesInvoice(periodEndIso, opts = {}) {
+  const end = Math.floor(Date.parse(periodEndIso) / 1000);
+  return {
+    id: opts.id || "in_updates",
+    status: "paid",
+    created: opts.created ?? 500,
+    lines: {
+      data: [{
+        id: opts.lineId || "il_updates",
+        amount: opts.amount ?? 3900,
+        discount_amounts: opts.discount_amounts,
+        metadata: opts.lineMetadata,
+        pricing: { price_details: { price: "price_updates" } },
+        period: { end },
+      }],
+    },
+  };
+}
+
+function invoicesListHooks(paidInvoices, { openLatest } = {}) {
+  const paid = Array.isArray(paidInvoices) ? paidInvoices : [paidInvoices];
+  return {
+    invoicesList: (params) => {
+      if (params.status === "paid") return { data: paid.slice() };
+      const all = [];
+      if (openLatest) all.push(openLatest);
+      all.push(...paid);
+      all.sort((a, b) => (Number(b.created) || 0) - (Number(a.created) || 0));
+      return { data: all };
+    },
+  };
 }
 
 function fixtureLapsedManifest() {
@@ -258,6 +298,20 @@ describe("flag-off digital session snapshot", () => {
       { method: "POST", body: { edition: "mac", updates: true, code: "FRIEND" } }, res);
     assert.strictEqual(res.statusCode, 400);
   });
+  test("digital session still succeeds if add_t return_url update fails", async () => {
+    setUpdatesEnv();
+    process.env.DIGITAL_CHECKOUT_ENABLED = "1";
+    const { FakeStripe } = fakeStripeCtor({
+      createResult: { client_secret: "sec", id: "cs_new", created: 1_700_000 },
+      updateError: new Error("update blocked"),
+    });
+    const res = mockRes();
+    await digitalSession.makeHandler(FakeStripe)(
+      { method: "POST", body: { edition: "mac" }, headers: { host: "www.dobi.guide" } }, res);
+    assert.strictEqual(res.statusCode, 200);
+    assert.strictEqual(res.body.clientSecret, "sec");
+  });
+
   test("updates true ignored when flag off (normal payment session)", async () => {
     setBaseEnv();
     process.env.DIGITAL_CHECKOUT_ENABLED = "1";
@@ -477,20 +531,25 @@ describe("download upgrade log and interstitial", () => {
     process.env.R2_SECRET_ACCESS_KEY = "c";
     process.env.R2_BUCKET = "bucket";
     const session = standaloneSubscriberSession();
+    const paidInv = paidUpdatesInvoice("2028-01-01T00:00:00.000Z");
     const { FakeStripe, calls } = fakeStripeCtor({
       retrieveResult: session,
       subscriptionsList: {
         data: [{ id: "sub_updates", status: "active", metadata: { product_line: "updates" } }],
       },
-      invoicesListResult: { data: [] },
+      subscriptionsRetrieve: { id: "sub_updates", status: "active", metadata: { product_line: "updates" } },
+      ...invoicesListHooks(paidInv),
+      invoicePaymentsList: { data: [{ payment: { payment_intent: "pi_up" } }] },
+      paymentIntentsRetrieve: () => ({ id: "pi_up", latest_charge: { refunded: false, amount_refunded: 0 } }),
     });
     const manifest = fixtureLapsedManifest();
+    const entStripe = new FakeStripe("k");
     const h = download.makeHandler({
       Stripe: FakeStripe,
       now: () => NOW,
       presign: () => "https://r2.example/file.zip",
       manifestLoader: () => manifest,
-      entitlementsFor: () => new StripeSessionEntitlements(new FakeStripe("k")),
+      entitlementsFor: () => new StripeSessionEntitlements(entStripe),
     });
     const res = mockRes();
     const q = link();
@@ -518,13 +577,16 @@ describe("download upgrade log and interstitial", () => {
     process.env.R2_BUCKET = "bucket";
     const session = standaloneSubscriberSession();
     const presignCalls = [];
+    const paidInv = paidUpdatesInvoice("2028-01-01T00:00:00.000Z");
     const { FakeStripe, calls } = fakeStripeCtor({
       retrieveResult: session,
       subscriptionsList: {
         data: [{ id: "sub_updates", status: "active", metadata: { product_line: "updates" } }],
       },
       subscriptionsRetrieve: { id: "sub_updates", status: "active", metadata: {} },
-      invoicesListResult: { data: [] },
+      ...invoicesListHooks(paidInv),
+      invoicePaymentsList: { data: [{ payment: { payment_intent: "pi_up" } }] },
+      paymentIntentsRetrieve: () => ({ id: "pi_up", latest_charge: { refunded: false, amount_refunded: 0 } }),
     });
     const manifest = fixtureLapsedManifest();
     const h = download.makeHandler({
@@ -552,12 +614,15 @@ describe("download upgrade log and interstitial", () => {
     process.env.R2_SECRET_ACCESS_KEY = "c";
     process.env.R2_BUCKET = "bucket";
     const session = standaloneSubscriberSession();
+    const paidInv = paidUpdatesInvoice("2028-01-01T00:00:00.000Z");
     const { FakeStripe, calls } = fakeStripeCtor({
       retrieveResult: session,
       subscriptionsList: {
         data: [{ id: "sub_updates", status: "active", metadata: { product_line: "updates" } }],
       },
-      invoicesListResult: { data: [] },
+      ...invoicesListHooks(paidInv),
+      invoicePaymentsList: { data: [{ payment: { payment_intent: "pi_up" } }] },
+      paymentIntentsRetrieve: () => ({ id: "pi_up", latest_charge: { refunded: false, amount_refunded: 0 } }),
     });
     const h = download.makeHandler({
       Stripe: FakeStripe,
@@ -583,13 +648,16 @@ describe("download upgrade log and interstitial", () => {
     process.env.R2_SECRET_ACCESS_KEY = "c";
     process.env.R2_BUCKET = "bucket";
     const session = standaloneSubscriberSession();
+    const paidInv = paidUpdatesInvoice("2028-01-01T00:00:00.000Z");
     const { FakeStripe } = fakeStripeCtor({
       retrieveResult: session,
       subscriptionsList: {
         data: [{ id: "sub_updates", status: "active", metadata: { product_line: "updates" } }],
       },
       subscriptionsRetrieve: { id: "sub_updates", status: "active", metadata: {} },
-      invoicesListResult: { data: [] },
+      ...invoicesListHooks(paidInv),
+      invoicePaymentsList: { data: [{ payment: { payment_intent: "pi_up" } }] },
+      paymentIntentsRetrieve: () => ({ id: "pi_up", latest_charge: { refunded: false, amount_refunded: 0 } }),
       subscriptionUpdateError: new Error("stripe down"),
     });
     const manifest = fixtureLapsedManifest();
@@ -605,6 +673,22 @@ describe("download upgrade log and interstitial", () => {
     const res = mockRes();
     await h({ method: "GET", url: "/api/download", query: q }, res);
     assert.strictEqual(res.statusCode, 503);
+  });
+});
+
+describe("SSD embedded add_t return_url", () => {
+  test("stamps add_t when Updates flag on", async () => {
+    setUpdatesEnv();
+    process.env.STRIPE_PRICE_SSD_MAC = "price_ssd";
+    const { FakeStripe, calls } = fakeStripeCtor({
+      createResult: { client_secret: "sec", id: "cs_ssd", created: 1_800_000 },
+    });
+    const res = mockRes();
+    await embeddedSession.makeHandler(FakeStripe)(
+      { method: "POST", body: { platform: "mac" }, headers: { host: "www.dobi.guide" } }, res);
+    assert.strictEqual(res.statusCode, 200);
+    assert.strictEqual(calls.update.length, 1);
+    assert.match(calls.update[0].params.return_url, /add_t=/);
   });
 });
 
@@ -641,7 +725,121 @@ describe("standalone updates session params", () => {
   });
 });
 
-describe("resolveUpdatesState lapsed paidThrough", () => {
+describe("resolveUpdatesState invoice entitlement", () => {
+  function stripeWithSub(sub, invoiceHooks, extra = {}) {
+    return fakeStripeCtor({
+      subscriptionsRetrieve: sub,
+      subscriptionsList: { data: [sub] },
+      invoicePaymentsList: extra.invoicePaymentsList || { data: [{ payment: { payment_intent: "pi_up" } }] },
+      paymentIntentsRetrieve: extra.paymentIntentsRetrieve
+        || (() => ({ id: "pi_up", latest_charge: { refunded: false, amount_refunded: 0 } })),
+      creditNotesList: extra.creditNotesList,
+      ...invoiceHooks,
+    });
+  }
+
+  test("active with no paid invoices => none (base line only)", async () => {
+    setUpdatesEnv();
+    const sub = { id: "sub_1", status: "active", created: 1, metadata: { product_line: "updates" } };
+    const { FakeStripe } = stripeWithSub(sub, { invoicesList: () => ({ data: [] }) });
+    const r = await resolveUpdatesState(new FakeStripe("k"), { customer: "cus_1", mode: "payment" });
+    assert.strictEqual(r.state, "none");
+  });
+
+  test("trialing with no paid invoices => none", async () => {
+    setUpdatesEnv();
+    const sub = { id: "sub_1", status: "trialing", created: 1, metadata: { product_line: "updates" } };
+    const { FakeStripe } = stripeWithSub(sub, { invoicesList: () => ({ data: [] }) });
+    const r = await resolveUpdatesState(new FakeStripe("k"), { customer: "cus_1", mode: "payment" });
+    assert.strictEqual(r.state, "none");
+  });
+
+  test("latest paid credited => lapsed from older uncovered line", async () => {
+    setUpdatesEnv();
+    const olderEnd = "2026-06-01T00:00:00.000Z";
+    const newer = paidUpdatesInvoice("2028-01-01T00:00:00.000Z", { id: "in_new", created: 200, lineId: "il_new" });
+    const older = paidUpdatesInvoice(olderEnd, { id: "in_old", created: 100, lineId: "il_old" });
+    const sub = { id: "sub_1", status: "active", created: 1, metadata: { product_line: "updates" } };
+    const { FakeStripe } = stripeWithSub(sub, invoicesListHooks([newer, older]), {
+      creditNotesList: (params) => (params.invoice === "in_new"
+        ? { data: [{ lines: { data: [{ invoice_line_item: "il_new", amount: 3900 }] } }] }
+        : { data: [] }),
+    });
+    const r = await resolveUpdatesState(new FakeStripe("k"), { customer: "cus_1", mode: "payment" });
+    assert.strictEqual(r.state, "lapsed");
+    assert.strictEqual(r.paidThrough, olderEnd);
+  });
+
+  test("active with open latest invoice => lapsed from last paid uncovered", async () => {
+    setUpdatesEnv();
+    const paidEnd = "2027-04-01T00:00:00.000Z";
+    const paid = paidUpdatesInvoice(paidEnd, { created: 100 });
+    const open = {
+      id: "in_open", status: "open", created: 300,
+      lines: { data: [{ id: "il_o", amount: 3900, pricing: { price_details: { price: "price_updates" } }, period: { end: 9e9 } }] },
+    };
+    const sub = { id: "sub_1", status: "active", created: 1, metadata: { product_line: "updates" } };
+    const { FakeStripe } = stripeWithSub(sub, invoicesListHooks(paid, { openLatest: open }));
+    const r = await resolveUpdatesState(new FakeStripe("k"), { customer: "cus_1", mode: "payment" });
+    assert.strictEqual(r.state, "lapsed");
+    assert.strictEqual(r.paidThrough, paidEnd);
+  });
+
+  test("past_due with newer paid credited => older uncovered paidThrough", async () => {
+    setUpdatesEnv();
+    const paidEnd = "2027-01-01T00:00:00.000Z";
+    const older = paidUpdatesInvoice(paidEnd, { id: "in_old", created: 100, lineId: "il_old" });
+    const newerCredited = paidUpdatesInvoice("2028-06-01T00:00:00.000Z", { id: "in_new", created: 200, lineId: "il_new" });
+    const sub = { id: "sub_1", status: "past_due", created: 1, metadata: { product_line: "updates" } };
+    const { FakeStripe } = stripeWithSub(sub, invoicesListHooks([newerCredited, older]), {
+      creditNotesList: (params) => (params.invoice === "in_new"
+        ? { data: [{ lines: { data: [{ invoice_line_item: "il_new", amount: 3900 }] } }] }
+        : { data: [] }),
+    });
+    const r = await resolveUpdatesState(new FakeStripe("k"), { customer: "cus_1", mode: "payment" });
+    assert.strictEqual(r.state, "lapsed");
+    assert.strictEqual(r.paidThrough, paidEnd);
+  });
+
+  test("ignores digital-priced line with updates metadata", () => {
+    setUpdatesEnv();
+    const inv = {
+      id: "in_x", status: "paid",
+      lines: {
+        data: [{
+          amount: 3900,
+          metadata: { product_line: "updates" },
+          pricing: { price_details: { price: "price_mac" } },
+          period: { end: Math.floor(Date.parse("2029-01-01") / 1000) },
+        }],
+      },
+    };
+    assert.strictEqual(isUpdatesInvoiceLine(inv.lines.data[0], "price_updates"), false);
+    assert.strictEqual(updatesLineOnInvoice(inv, "price_updates"), null);
+  });
+
+  test("combined invoice partial refund does not cover Updates line", async () => {
+    setUpdatesEnv();
+    const paidEnd = "2027-01-01T00:00:00.000Z";
+    const paidTs = Math.floor(Date.parse(paidEnd) / 1000);
+    const combinedInv = {
+      id: "in_paid", status: "paid", created: 100,
+      lines: {
+        data: [
+          { id: "il_base", amount: 6900, pricing: { price_details: { price: "price_mac" } }, period: { end: paidTs + 999999 } },
+          { id: "il_up", amount: 3900, pricing: { price_details: { price: "price_updates" } }, period: { end: paidTs } },
+        ],
+      },
+    };
+    const stripeHooks = fakeStripeCtor({
+      invoicePaymentsList: { data: [{ payment: { payment_intent: "pi_1" } }] },
+      paymentIntentsRetrieve: () => ({ id: "pi_1", latest_charge: { amount_refunded: 6900 } }),
+    });
+    const stripe = new stripeHooks.FakeStripe("k");
+    const covered = await isUpdatesLineCovered(stripe, combinedInv, "price_updates");
+    assert.strictEqual(covered, false);
+  });
+
   test("past_due uses Updates line on latest paid invoice not current period end", async () => {
     setUpdatesEnv();
     const paidEnd = "2027-01-01T00:00:00.000Z";
@@ -706,6 +904,12 @@ describe("create-updates-session handler pricing window", () => {
     };
   }
 
+  test("allowedCountries US only blocks CA on add checkout path", () => {
+    const { countryAllowed } = require("../static/checkout-country");
+    assert.strictEqual(countryAllowed("CA", ["US"]), false);
+    assert.strictEqual(countryAllowed("US", ["US"]), true);
+  });
+
   test("inside 7 days applies coupon and first_year_29", async () => {
     setUpdatesEnv();
     const now = BASE_CREATED + 3600;
@@ -721,6 +925,7 @@ describe("create-updates-session handler pricing window", () => {
       Date.now = origNow;
     }
     assert.strictEqual(res.statusCode, 200);
+    assert.deepStrictEqual(res.body.allowedCountries, ["US"]);
     const p = calls.create[0];
     assert.deepStrictEqual(p.discounts, [{ coupon: "coupon_updates_10" }]);
     assert.strictEqual(p.metadata.price_kind, "first_year_29");
@@ -845,12 +1050,53 @@ describe("entitlement fail-closed branches", () => {
     assert.strictEqual(v.reason, "unavailable");
   });
 
+  test("owner payment intent without charge denies unavailable", async () => {
+    setUpdatesEnv();
+    const session = {
+      id: "cs_up",
+      status: "complete",
+      payment_status: "paid",
+      mode: "subscription",
+      metadata: { product_line: "updates", edition: "mac", base_line: "1.5", release: "1.5.1", owner_pi: "pi_own" },
+    };
+    const { FakeStripe } = fakeStripeCtor({
+      retrieveResult: session,
+      paymentIntentsRetrieve: () => ({ id: "pi_own", latest_charge: null }),
+    });
+    const v = await new StripeSessionEntitlements(new FakeStripe("k")).check({
+      subject: { type: "checkout_session", id: "cs_up" },
+      asset: { kind: "base", edition: "mac" },
+    });
+    assert.strictEqual(v.allowed, false);
+    assert.strictEqual(v.reason, "unavailable");
+  });
+
+  test("flag off rejects updates product_line sessions", async () => {
+    setBaseEnv();
+    const session = {
+      id: "cs_up",
+      status: "complete",
+      payment_status: "paid",
+      mode: "subscription",
+      metadata: { product_line: "updates", edition: "mac", release: "1.5.1" },
+      payment_intent: { id: "pi_1", latest_charge: { refunded: false, disputed: false } },
+    };
+    const { FakeStripe } = fakeStripeCtor({ retrieveResult: session });
+    const v = await new StripeSessionEntitlements(new FakeStripe("k")).check({
+      subject: { type: "checkout_session", id: "cs_up" },
+      asset: { kind: "base", edition: "mac" },
+    });
+    assert.strictEqual(v.allowed, false);
+    assert.strictEqual(v.reason, "not_digital");
+  });
+
   test("fully refunded first Updates invoice clears Updates state", async () => {
     setUpdatesEnv();
     const inv = {
       id: "in_first", status: "paid", created: 1,
       lines: {
         data: [{
+          id: "il_ref",
           amount: 3900,
           discount_amounts: [{ amount: 1000 }],
           pricing: { price_details: { price: "price_updates" } },
@@ -866,7 +1112,8 @@ describe("entitlement fail-closed branches", () => {
     const { FakeStripe } = fakeStripeCtor({
       retrieveResult: session,
       subscriptionsList: { data: [{ id: "sub_u", status: "active", metadata: { product_line: "updates" } }] },
-      invoicesListResult: { data: [inv] },
+      subscriptionsRetrieve: { id: "sub_u", status: "active", metadata: { product_line: "updates" } },
+      ...invoicesListHooks(inv),
       invoicePaymentsList: { data: [{ payment: { payment_intent: "pi_up" } }] },
       paymentIntentsRetrieve: () => ({ id: "pi_up", latest_charge: { amount_refunded: 2900, refunded: false } }),
     });

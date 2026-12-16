@@ -53,7 +53,14 @@ function allLines(manifest) {
 function lineStart(manifest, line) {
   const inLine = releasesInLine(manifest, line);
   if (!inLine.length) return null;
-  return inLine.reduce((min, r) => (min == null || r.released_at < min ? r.released_at : min), null);
+  return inLine.reduce((min, r) => {
+    if (min == null) return r.released_at;
+    const minMs = Date.parse(min);
+    const curMs = Date.parse(r.released_at);
+    if (Number.isNaN(curMs)) return min;
+    if (Number.isNaN(minMs) || curMs < minMs) return r.released_at;
+    return min;
+  }, null);
 }
 
 function latestPatch(manifest, line, edition) {

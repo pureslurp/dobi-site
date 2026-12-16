@@ -311,6 +311,7 @@
             var err = (data && data.error) || "Checkout couldn't start. Please try again in a moment.";
             throw new Error(err);
           }
+          if (Array.isArray(data.allowedCountries)) allowedCountries = data.allowedCountries;
           return data.clientSecret;
         });
       });
@@ -593,7 +594,9 @@
             // rejectConfirm() result re-enables the button and fields with no charge.
             return lookup.catch(function () { return null; }).then(function (country) {
               if (CountryLib && !CountryLib.countryAllowed(country, allowedCountries)) {
-                setInlineMessage("Digital editions are only available with a US billing address right now. Please use a US billing address to continue.");
+                setInlineMessage(updatesAddFrom
+                  ? "DoBi Updates checkout is only available with a US billing address right now. Please use a US billing address to continue."
+                  : "Digital editions are only available with a US billing address right now. Please use a US billing address to continue.");
                 return CountryLib.rejectConfirm(event);
               }
               setInlineMessage("");
@@ -720,6 +723,7 @@
         }, recoveryMs);
       })
       .catch(function (err) {
+        if (loadGeneration !== bootstrapGeneration) return;
         var msg = err && err.message ? err.message : "Checkout couldn't start.";
         showError(msg, "bootstrap");
       });
