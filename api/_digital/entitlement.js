@@ -40,72 +40,171 @@ function isUpdatesInvoiceLine(line, priceId) {
   return linePrice === priceId;
 }
 
-function updatesLineOnInvoice(invoice, priceId) {
+function updatesLinesOnInvoice(invoice, priceId) {
   const lines = (invoice && invoice.lines && invoice.lines.data) || [];
-  for (const line of lines) {
-    if (isUpdatesInvoiceLine(line, priceId)) return line;
-  }
-  return null;
+  return lines.filter((line) => isUpdatesInvoiceLine(line, priceId));
 }
 
-function updatesLinePeriodEndIso(invoice, priceId) {
-  const line = updatesLineOnInvoice(invoice, priceId);
-  if (!line || !line.period || line.period.end == null) return null;
-  return new Date(line.period.end * 1000).toISOString();
+function updatesLineOnInvoice(invoice, priceId) {
+  const matches = updatesLinesOnInvoice(invoice, priceId);
+  return matches[0] || null;
 }
 
-function updatesLineNetAmountCents(line) {
+function lineAmountCents(raw) {
+  if (raw == null) return 0;
+  const n = Number(raw);
+  return Number.isFinite(n) ? n : 0;
+}
+
+function updatesLineSignedNetCents(line) {
   if (!line) return 0;
-  const amount = Number(line.amount) || 0;
+  const amount = lineAmountCents(line.amount);
   const discounts = (line.discount_amounts || []).reduce(
-    (sum, d) => sum + (Number(d.amount) || 0), 0
+    (sum, d) => sum + lineAmountCents(d.amount), 0
   );
-  return Math.max(0, amount - discounts);
+  return amount - discounts;
 }
 
-function creditNoteLinesForInvoiceLine(creditNote, lineItemId) {
-  const lines = (creditNote.lines && creditNote.lines.data) || creditNote.lines || [];
+function invoiceUpdatesNetCents(updatesLines) {
+  let sum = 0;
+  for (const line of updatesLines) sum += updatesLineSignedNetCents(line);
+  return Math.max(0, sum);
+}
+
+/** @deprecated use invoiceUpdatesNetCents; kept for tests */
+function updatesLineNetAmountCents(line) {
+  return Math.max(0, updatesLineSignedNetCents(line));
+}
+
+function creditNoteLineNetCents(cnl) {
+  if (!cnl) return 0;
+  const gross = cnl.amount != null ? lineAmountCents(cnl.amount) : lineAmountCents(cnl.unit_amount);
+  const discounts = (cnl.discount_amounts || []).reduce(
+    (sum, d) => sum + lineAmountCents(d.amount), 0
+  );
+  return Math.max(0, gross - discounts);
+}
+
+function entireInvoiceIsUpdatesPrice(invoice, priceId) {
+  const linesObj = invoice && invoice.lines;
+  const allLines = (linesObj && linesObj.data) || [];
+  if (!allLines.length) return false;
+  if (linesObj && linesObj.has_more) return false;
+  return allLines.every((line) => isUpdatesInvoiceLine(line, priceId));
+}
+
+const CREDIT_NOTE_LIST_MAX = 100;
+const CREDIT_NOTE_PAGE_MAX = 10;
+
+async function listAllCreditNotes(stripe, invoiceId) {
+  if (!invoiceId || typeof stripe.creditNotes?.list !== "function") return [];
   const out = [];
-  for (const cnl of lines) {
-    const ref = cnl.invoice_line_item || cnl.invoice_line_item_id;
-    if (ref === lineItemId) out.push(cnl);
+  let startingAfter;
+  let pages = 0;
+  for (;;) {
+    const params = { invoice: invoiceId, limit: 20 };
+    if (startingAfter) params.starting_after = startingAfter;
+    const page = await stripe.creditNotes.list(params);
+    const data = (page && page.data) || [];
+    out.push(...data);
+    pages += 1;
+    if (!page || !page.has_more || !data.length) break;
+    const next = data[data.length - 1] && data[data.length - 1].id;
+    if (!next || next === startingAfter || out.length >= CREDIT_NOTE_LIST_MAX || pages >= CREDIT_NOTE_PAGE_MAX) {
+      break;
+    }
+    startingAfter = next;
   }
   return out;
 }
 
-function refundsAttributableToUpdatesLine(invoice, updatesLine, charge, priceId) {
-  if (!charge || !updatesLine || !invoice) return 0;
-  const lines = (invoice.lines && invoice.lines.data) || [];
-  if (lines.length !== 1) return 0;
-  if (!isUpdatesInvoiceLine(lines[0], priceId)) return 0;
-  return Number(charge.amount_refunded) || 0;
+function invoiceLineItemRef(cnl) {
+  const raw = cnl && (cnl.invoice_line_item != null ? cnl.invoice_line_item : cnl.invoice_line_item_id);
+  if (raw == null || raw === "") return null;
+  if (typeof raw === "object" && raw.id) return raw.id;
+  if (typeof raw === "string") return raw;
+  return null;
 }
 
-async function creditsOnUpdatesLine(stripe, invoice, updatesLine, priceId) {
-  let credited = 0;
-  if (!updatesLine || !invoice) return 0;
-  if (typeof stripe.creditNotes?.list === "function") {
-    const notes = await stripe.creditNotes.list({ invoice: invoice.id, limit: 20 });
-    for (const cn of (notes && notes.data) || []) {
-      for (const cnl of creditNoteLinesForInvoiceLine(cn, updatesLine.id)) {
-        credited += Number(cnl.amount) || Number(cnl.unit_amount) || 0;
+function creditNoteLinesForInvoiceLine(creditNote, lineItemId) {
+  if (!lineItemId) return [];
+  const lines = (creditNote.lines && creditNote.lines.data) || creditNote.lines || [];
+  const out = [];
+  for (const cnl of lines) {
+    const ref = invoiceLineItemRef(cnl);
+    if (!ref || ref !== lineItemId) continue;
+    out.push(cnl);
+  }
+  return out;
+}
+
+function creditNoteCentsForInvoiceLineFromNotes(notes, lineItemId) {
+  let total = 0;
+  for (const cn of notes) {
+    if (cn.status !== "issued") continue;
+    for (const cnl of creditNoteLinesForInvoiceLine(cn, lineItemId)) {
+      total += creditNoteLineNetCents(cnl);
+    }
+  }
+  return total;
+}
+
+function creditedCentsFromNotes(notes, updatesLines) {
+  let fromNotes = 0;
+  for (const cn of notes) {
+    if (cn.status !== "issued") continue;
+    for (const line of updatesLines) {
+      for (const cnl of creditNoteLinesForInvoiceLine(cn, line.id)) {
+        fromNotes += creditNoteLineNetCents(cnl);
       }
     }
   }
-  const piId = await paymentIntentIdFromInvoice(stripe, invoice.id);
-  if (piId) {
-    const charge = await chargeFromPaymentIntent(stripe, piId);
-    credited += refundsAttributableToUpdatesLine(invoice, updatesLine, charge, priceId);
+  return fromNotes;
+}
+
+async function updatesLinePeriodEndIso(stripe, invoice, priceId, creditNotes) {
+  const notes = creditNotes || await listAllCreditNotes(stripe, invoice.id);
+  const matches = updatesLinesOnInvoice(invoice, priceId);
+  let maxEnd = null;
+  for (const line of matches) {
+    const lineNet = Math.max(0, updatesLineSignedNetCents(line));
+    const creditedOnLine = creditNoteCentsForInvoiceLineFromNotes(notes, line.id);
+    if (lineNet <= creditedOnLine) continue;
+    if (!line.period || line.period.end == null) continue;
+    const end = Number(line.period.end);
+    if (!Number.isFinite(end)) continue;
+    if (maxEnd == null || end > maxEnd) maxEnd = end;
   }
-  return credited;
+  if (maxEnd == null) return null;
+  return new Date(maxEnd * 1000).toISOString();
+}
+
+async function creditedCentsOnUpdatesInvoice(stripe, invoice, priceId, creditNotes) {
+  const updatesLines = updatesLinesOnInvoice(invoice, priceId);
+  if (!updatesLines.length || !invoice) return 0;
+  const notes = creditNotes || await listAllCreditNotes(stripe, invoice.id);
+  const fromNotes = creditedCentsFromNotes(notes, updatesLines);
+  const net = invoiceUpdatesNetCents(updatesLines);
+  let fromRefunds = 0;
+  if (entireInvoiceIsUpdatesPrice(invoice, priceId) && fromNotes < net) {
+    const piId = await paymentIntentIdFromInvoice(stripe, invoice.id);
+    if (piId) {
+      const charge = await chargeFromPaymentIntent(stripe, piId);
+      if (charge && typeof charge === "object") {
+        fromRefunds = lineAmountCents(charge.amount_refunded);
+      }
+    }
+  }
+  return Math.max(fromNotes, fromRefunds);
 }
 
 async function isUpdatesLineCovered(stripe, invoice, priceId) {
-  const line = updatesLineOnInvoice(invoice, priceId);
-  if (!line) return null;
-  const net = updatesLineNetAmountCents(line);
+  const lines = updatesLinesOnInvoice(invoice, priceId);
+  if (!lines.length) return null;
+  const net = invoiceUpdatesNetCents(lines);
   if (net <= 0) return true;
-  const credited = await creditsOnUpdatesLine(stripe, invoice, line, priceId);
+  const notes = await listAllCreditNotes(stripe, invoice.id);
+  const credited = await creditedCentsOnUpdatesInvoice(stripe, invoice, priceId, notes);
   return credited >= net;
 }
 
@@ -121,11 +220,14 @@ async function listSubscriptionInvoices(stripe, subscriptionId, { status } = {})
 async function newestPaidUncoveredUpdatesPeriodEnd(stripe, subscriptionId, priceId) {
   const paid = await listSubscriptionInvoices(stripe, subscriptionId, { status: "paid" });
   for (const inv of paid) {
-    const line = updatesLineOnInvoice(inv, priceId);
-    if (!line) continue;
-    const covered = await isUpdatesLineCovered(stripe, inv, priceId);
-    if (covered === false) {
-      return updatesLinePeriodEndIso(inv, priceId);
+    if (!updatesLinesOnInvoice(inv, priceId).length) continue;
+    const notes = await listAllCreditNotes(stripe, inv.id);
+    const lines = updatesLinesOnInvoice(inv, priceId);
+    const net = invoiceUpdatesNetCents(lines);
+    const credited = await creditedCentsOnUpdatesInvoice(stripe, inv, priceId, notes);
+    const covered = credited >= net;
+    if (!covered) {
+      return updatesLinePeriodEndIso(stripe, inv, priceId, notes);
     }
   }
   return null;
@@ -145,8 +247,11 @@ async function updatesStateFromSubscription(stripe, subscription, priceId) {
       if (!paidThrough) return { state: "none" };
       return { state: "lapsed", paidThrough, subscriptionId: subscription.id };
     }
-    const latestLine = updatesLineOnInvoice(latest, priceId);
-    if (!latestLine) return { state: "none" };
+    if (!updatesLinesOnInvoice(latest, priceId).length) {
+      const paidThrough = await newestPaidUncoveredUpdatesPeriodEnd(stripe, subscription.id, priceId);
+      if (!paidThrough) return { state: "none" };
+      return { state: "lapsed", paidThrough, subscriptionId: subscription.id };
+    }
     const latestCovered = await isUpdatesLineCovered(stripe, latest, priceId);
     if (latestCovered === true) {
       const paidThrough = await newestPaidUncoveredUpdatesPeriodEnd(stripe, subscription.id, priceId);
@@ -350,9 +455,16 @@ module.exports = {
   StripeSessionEntitlements,
   resolveUpdatesState,
   updatesLineOnInvoice,
+  updatesLinesOnInvoice,
   updatesLinePeriodEndIso,
   isUpdatesInvoiceLine,
   isUpdatesLineCovered,
+  creditedCentsOnUpdatesInvoice,
+  creditNoteLineNetCents,
+  invoiceUpdatesNetCents,
+  updatesLineSignedNetCents,
+  entireInvoiceIsUpdatesPrice,
+  listAllCreditNotes,
   pickUpdatesSubscription,
   collectUpdatesSubscriptionCandidates,
   updatesStateFromSubscription,
