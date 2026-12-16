@@ -9,9 +9,9 @@
  * Stripe Product behind STRIPE_PRICE_SSD_* (live: txcd_34040003, Computer
  * Drives); shipping rates carry txcd_92010001 (lib/checkout-shipping.js).
  */
-const { baseUrl } = require("./lib/base-url");
-const { buildDummyShippingOptions } = require("./lib/checkout-shipping");
-const { reportError } = require("./lib/error-reporter");
+const { baseUrl } = require("./_lib/base-url");
+const { buildDummyShippingOptions } = require("./_lib/checkout-shipping");
+const { reportError } = require("./_lib/error-reporter");
 
 function parseBody(req) {
   let body = req.body;

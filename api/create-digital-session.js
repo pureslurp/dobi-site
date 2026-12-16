@@ -12,17 +12,18 @@
  * The SSD (hardware) checkout is api/create-embedded-session.js; this file
  * never calls it and never prices that product.
  */
-const { baseUrl } = require("./lib/base-url");
-const { reportError } = require("./lib/error-reporter");
+const { baseUrl } = require("./_lib/base-url");
+const { reportError } = require("./_lib/error-reporter");
 const {
   EDITIONS,
   ALLOWED_COUNTRIES,
   ALLOW_PROMOTION_CODES,
   PRODUCT_LINE,
-  RELEASE,
+  CURRENT_RELEASE,
   isEdition,
   digitalCheckoutEnabled,
 } = require("./_digital/digital-config");
+const { lineOf } = require("./_digital/releases");
 
 const API_VERSION = "2026-03-25.dahlia";
 // Shown to buyers; config details go to the server log only.
@@ -120,7 +121,8 @@ function buildSessionParams(edition, priceId, origin, discount) {
     edition,
     bind_to: cfg.bindTo,
     product_line: PRODUCT_LINE,
-    release: RELEASE,
+    release: CURRENT_RELEASE,
+    release_line: lineOf(CURRENT_RELEASE),
   };
   // Billing address stays required even when a 100% code zeroes the total.
   // Stripe then skips the card (no_payment_required) but still collects the

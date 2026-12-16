@@ -135,12 +135,11 @@ describe("digital config", () => {
     assert.strictEqual(config.LINK_TTL_DAYS, 30);
     assert.ok(config.PRESIGN_TTL_SECONDS <= 7 * 24 * 3600);
   });
-  test("object keys follow release.sh artifact names", () => {
-    const v = config.RELEASE;
-    assert.strictEqual(config.EDITIONS.mac.objectKey, `v${v}/DoBi-darwin-v${v}.zip`);
-    assert.strictEqual(config.EDITIONS["mac-ssd"].objectKey, `v${v}/DoBi-darwin-portable-ssd-v${v}.zip`);
-    assert.strictEqual(config.EDITIONS.windows.objectKey, `v${v}/DoBi-windows-v${v}.zip`);
-    assert.strictEqual(config.EDITIONS["windows-ssd"].objectKey, `v${v}/DoBi-windows-portable-ssd-v${v}.zip`);
+  test("CURRENT_RELEASE comes from the manifest", () => {
+    const manifest = require("../api/_digital/releases.json");
+    assert.strictEqual(config.CURRENT_RELEASE, manifest.current);
+    assert.strictEqual(config.GRANDFATHER_LINE, manifest.grandfather_line);
+    assert.strictEqual("objectKey" in config.EDITIONS.mac, false);
   });
   test("production gate", () => {
     assert.strictEqual(config.digitalCheckoutEnabled({ VERCEL_ENV: "production" }), false);
@@ -190,7 +189,11 @@ describe("POST /api/create-digital-session", () => {
       assert.strictEqual(calls.ctor[0].key, "sk_test_fake");
       assert.strictEqual(calls.ctor[0].opts.apiVersion, "2026-03-25.dahlia");
       const p = calls.create[0];
-      const meta = { edition, bind_to: bindTo, product_line: "digital", release: config.RELEASE };
+      const meta = {
+        edition, bind_to: bindTo, product_line: "digital",
+        release: config.CURRENT_RELEASE,
+        release_line: "1.5",
+      };
       assert.strictEqual(p.mode, "payment");
       assert.strictEqual(p.ui_mode, "form");
       assert.deepStrictEqual(p.line_items, [{ price: priceId, quantity: 1 }]);
@@ -502,8 +505,10 @@ describe("R2 presign (SigV4, no SDK)", () => {
 // ---------------------------------------------------------------- entitlement
 function paidSession(over = {}) {
   return {
-    id: "cs_test_1", status: "complete", payment_status: "paid",
-    metadata: { product_line: "digital", edition: "windows" },
+    id: "cs_test_1", status: "complete", payment_status: "paid", created: 1_763_600_000,
+    metadata: {
+      product_line: "digital", edition: "windows", release: config.CURRENT_RELEASE,
+    },
     payment_intent: { id: "pi_1", latest_charge: { id: "ch_1", refunded: false, disputed: false } },
     ...over,
   };
@@ -515,7 +520,13 @@ describe("entitlement (Phase 1: Stripe session check)", () => {
   test("paid digital session for the edition is allowed; expands the charge", async () => {
     const { FakeStripe, calls } = fakeStripeCtor({ retrieveResult: paidSession() });
     const v = await new StripeSessionEntitlements(new FakeStripe("sk_test_fake")).check({ subject: SUBJECT, asset: ASSET });
-    assert.deepStrictEqual(v, { allowed: true, reason: "paid", edition: "windows" });
+    assert.deepStrictEqual(v, {
+      allowed: true, reason: "paid", edition: "windows",
+      session: {
+        metadata: { product_line: "digital", edition: "windows", release: config.CURRENT_RELEASE },
+        created: 1_763_600_000,
+      },
+    });
     assert.deepStrictEqual(calls.retrieve[0], { id: "cs_test_1", opts: { expand: ["payment_intent.latest_charge"] } });
   });
   const cases = [
@@ -537,7 +548,13 @@ describe("entitlement (Phase 1: Stripe session check)", () => {
     const { FakeStripe, calls } = fakeStripeCtor({ retrieveResult: paidSession({
       payment_status: "no_payment_required", amount_total: 0, payment_intent: null }) });
     const v = await new StripeSessionEntitlements(new FakeStripe("k")).check({ subject: SUBJECT, asset: ASSET });
-    assert.deepStrictEqual(v, { allowed: true, reason: "no_payment_required", edition: "windows" });
+    assert.deepStrictEqual(v, {
+      allowed: true, reason: "no_payment_required", edition: "windows",
+      session: {
+        metadata: { product_line: "digital", edition: "windows", release: config.CURRENT_RELEASE },
+        created: 1_763_600_000,
+      },
+    });
     assert.strictEqual(calls.disputes.length, 0);
   });
   test("$0 order still needs the digital product line and the right edition", async () => {
@@ -641,9 +658,11 @@ describe("GET /download", () => {
     assert.strictEqual(calls.retrieve[0].id, "cs_test_1");
     const p = presignCalls[0];
     assert.strictEqual(p.bucket, "dobi-releases");
-    assert.strictEqual(p.key, config.EDITIONS.windows.objectKey);
+    const manifest = require("../api/_digital/releases.json");
+    const win = manifest.releases.find((r) => r.version === manifest.current).editions.windows;
+    assert.strictEqual(p.key, win.r2_key);
     assert.strictEqual(p.expiresIn, config.PRESIGN_TTL_SECONDS);
-    assert.strictEqual(p.downloadName, `DoBi-windows-v${config.RELEASE}.zip`);
+    assert.strictEqual(p.downloadName, win.r2_key.split("/").pop());
     assert.strictEqual(p.now, NOW);
   });
 

@@ -15,35 +15,40 @@
  * - Download link lifetime: LINK_TTL_DAYS, the only place this site sets it
  *   (shown on the expired-link page). The links themselves are minted by the
  *   PA webhook, whose own LINK_TTL_DAYS must match. Presigned R2 URL lifetime: PRESIGN_TTL_SECONDS.
- * - Current release files: RELEASE / EDITIONS[*].objectKey. Bucket name: R2_BUCKET env.
+ * - Current release for new checkouts: CURRENT_RELEASE from api/_digital/releases.json.
+ *   Served file paths come from the same manifest at /download time (never from here).
+ * - Grandfather line (Q1): GRANDFATHER_LINE in the manifest; buyers before UPDATES_LAUNCHED_AT
+ *   get max(their purchase line, GRANDFATHER_LINE). Null UPDATES_LAUNCHED_AT means Updates
+ *   has not launched yet, so every current session is grandfathered.
  */
 
-const RELEASE = "1.5.1";
+const manifest = require("./releases.json");
+
+const CURRENT_RELEASE = manifest.current;
+const GRANDFATHER_LINE = manifest.grandfather_line || "1.5";
+/** ISO timestamp when Updates went live; null = not launched (grandfather everyone). */
+const UPDATES_LAUNCHED_AT = null;
 
 const EDITIONS = {
   mac: {
     priceEnv: "STRIPE_PRICE_DIGITAL_MAC",
     bindTo: "machine",
     label: "DoBi -- Mac",
-    objectKey: `v${RELEASE}/DoBi-darwin-v${RELEASE}.zip`,
   },
   "mac-ssd": {
     priceEnv: "STRIPE_PRICE_DIGITAL_MAC_SSD",
     bindTo: "drive",
     label: "DoBi -- Mac SSD",
-    objectKey: `v${RELEASE}/DoBi-darwin-portable-ssd-v${RELEASE}.zip`,
   },
   windows: {
     priceEnv: "STRIPE_PRICE_DIGITAL_WINDOWS",
     bindTo: "machine",
     label: "DoBi -- Windows",
-    objectKey: `v${RELEASE}/DoBi-windows-v${RELEASE}.zip`,
   },
   "windows-ssd": {
     priceEnv: "STRIPE_PRICE_DIGITAL_WINDOWS_SSD",
     bindTo: "drive",
     label: "DoBi -- Windows SSD",
-    objectKey: `v${RELEASE}/DoBi-windows-portable-ssd-v${RELEASE}.zip`,
   },
 };
 
@@ -72,7 +77,9 @@ function digitalCheckoutEnabled(env = process.env) {
 }
 
 module.exports = {
-  RELEASE,
+  CURRENT_RELEASE,
+  GRANDFATHER_LINE,
+  UPDATES_LAUNCHED_AT,
   EDITIONS,
   ALLOWED_COUNTRIES,
   ALLOW_PROMOTION_CODES,
