@@ -127,17 +127,19 @@
         document.getElementById("confirm-digital").hidden = false;
       }
     }
+    var addToken = qs.get("add_t");
     fetch("/api/stripe-publishable-key").then(function (r) { return r.json(); }).then(function (data) {
-      if (!data.updatesEnabled || !sessionId || combinedUpdates || typeUpdates) return;
+      if (!data.updatesEnabled || !sessionId || !addToken || combinedUpdates || typeUpdates) return;
       var card = document.getElementById("updates-add-card");
       var btn = document.getElementById("updates-add-btn");
       var copy = document.getElementById("updates-add-copy");
       if (!card || !btn) return;
-      var href = "checkout.html?updates=add&from=" + encodeURIComponent(sessionId);
+      var href = "checkout.html?updates=add&from=" + encodeURIComponent(sessionId)
+        + "&t=" + encodeURIComponent(addToken);
       fetch("/api/create-updates-session", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ from: sessionId, preview: true }),
+        body: JSON.stringify({ from: sessionId, t: addToken, preview: true }),
       }).then(function (r) { return r.json().then(function (body) { return { ok: r.ok, body: body }; }); })
         .then(function (result) {
           if (!result.ok || !result.body) return;
@@ -146,13 +148,15 @@
               copy.textContent = "Get every new DoBi version for $39/yr. Cancel anytime.";
             }
             btn.textContent = "Add DoBi Updates for $39";
+          } else {
+            if (copy) {
+              copy.textContent = "Get every new DoBi version for $29 for the first year (this offer is available for 7 days after purchase), then $39/yr. Cancel anytime.";
+            }
+            btn.textContent = "Add DoBi Updates for $29";
           }
           card.hidden = false;
           btn.href = href;
-        }).catch(function () {
-          card.hidden = false;
-          btn.href = href;
-        });
+        }).catch(function () {});
     }).catch(function () {});
   })();
   </script>

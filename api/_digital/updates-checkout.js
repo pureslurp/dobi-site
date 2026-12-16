@@ -7,6 +7,7 @@ const {
   UPDATES_LAUNCHED_AT,
   UPDATES_ADD_WINDOW_DAYS,
   PAID_STATUSES,
+  CLEARED_DISPUTE_STATUSES,
   PRODUCT_LINE,
   EDITIONS,
   isEdition,
@@ -77,6 +78,25 @@ async function chargeFromPaymentIntent(stripe, paymentIntentId) {
   return null;
 }
 
+async function disputesCleared(stripe, paymentIntentId) {
+  if (!paymentIntentId) return false;
+  const list = await stripe.disputes.list({ payment_intent: paymentIntentId, limit: 10 });
+  const disputes = (list && list.data) || [];
+  if (!disputes.length || (list && list.has_more)) return false;
+  return disputes.every((d) => CLEARED_DISPUTE_STATUSES.includes(d.status));
+}
+
+/** @returns {null | 'refunded' | 'disputed'} */
+async function chargeDenyReason(stripe, charge, paymentIntentId) {
+  if (!charge || typeof charge !== "object") return null;
+  if (charge.refunded) return "refunded";
+  if (charge.disputed) {
+    const cleared = await disputesCleared(stripe, paymentIntentId);
+    if (!cleared) return "disputed";
+  }
+  return null;
+}
+
 /**
  * Validate a paid base Checkout Session for a late Updates add.
  * @returns {Promise<{ ok: true, session, edition, ownerKind, baseLine, firstYear: boolean }
@@ -106,25 +126,17 @@ async function validateBaseForUpdatesAdd(stripe, sessionId, { nowUnix, offerExpi
   if (!edition) return { ok: false, status: 400, error: "Invalid request" };
 
   const pi = session.payment_intent;
+  const paymentIntentId = pi && typeof pi === "object" ? pi.id : typeof pi === "string" ? pi : null;
   const charge = pi && typeof pi === "object" ? pi.latest_charge : null;
-  if (charge && typeof charge === "object") {
-    if (charge.refunded) {
-      return { ok: false, status: 400, error: "Invalid request" };
-    }
-    if (charge.disputed) {
-      return { ok: false, status: 400, error: "Invalid request" };
-    }
+  const chargeDeny = await chargeDenyReason(stripe, charge, paymentIntentId);
+  if (chargeDeny) {
+    return { ok: false, status: 400, error: "Invalid request" };
   }
 
-  let firstYear;
-  if (offerExpiresAt != null) {
-    if (now > offerExpiresAt) {
-      return { ok: false, status: 400, error: "Invalid request" };
-    }
-    firstYear = true;
-  } else {
-    firstYear = withinAddWindow(session.created, now);
+  if (offerExpiresAt != null && now > offerExpiresAt) {
+    return { ok: false, status: 400, error: "Invalid request" };
   }
+  const firstYear = withinAddWindow(session.created, now);
 
   const customerId = typeof session.customer === "string" ? session.customer : session.customer && session.customer.id;
   if (customerId) {
@@ -204,10 +216,15 @@ function buildStandaloneUpdatesSessionParams({
   }
   if (customerId) {
     params.customer = customerId;
-  } else if (customerEmail) {
+  } else   if (customerEmail) {
     params.customer_email = customerEmail;
   }
   return params;
+}
+
+function updatesSessionIdempotencyKey(ownerRef, firstYear) {
+  const priceKind = firstYear ? "first_year_29" : "standard_39";
+  return `updates-add-${ownerRef}-${priceKind}`;
 }
 
 function buildCombinedDigitalSessionParams(edition, digitalPriceId, updatesPriceId, couponId, origin) {
@@ -258,6 +275,9 @@ module.exports = {
   buildCombinedDigitalSessionParams,
   paymentIntentIdFromInvoice,
   chargeFromPaymentIntent,
+  chargeDenyReason,
+  disputesCleared,
   ownerKindForBaseSession,
   editionFromSsdPlatform,
+  updatesSessionIdempotencyKey,
 };

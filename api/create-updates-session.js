@@ -1,7 +1,7 @@
 /**
  * POST /api/create-updates-session { from: "cs_…", t? }
  * Standalone DoBi Updates subscription (7-day $29 add after a digital or SSD base order).
- * Optional `t` is the key-email signed offer (`<x>.<sig>`, u1 HMAC); `{from}` alone uses session age.
+ * Requires signed u1 add token `t` (`<x>.<sig>`); bare session ids are not accepted.
  */
 const { baseUrl } = require("./_lib/base-url");
 const { reportError } = require("./_lib/error-reporter");
@@ -12,6 +12,7 @@ const {
   updatesCouponEnv,
   validateBaseForUpdatesAdd,
   buildStandaloneUpdatesSessionParams,
+  updatesSessionIdempotencyKey,
 } = require("./_digital/updates-checkout");
 
 const API_VERSION = "2026-03-25.dahlia";
@@ -34,23 +35,22 @@ function parseFromAndToken(body, nowUnix) {
   if (typeof from !== "string" || !from.startsWith("cs_")) {
     return { error: { status: 400, message: "Invalid request" } };
   }
-  let offerExpiresAt = null;
   const rawToken = body.t;
-  if (rawToken != null && rawToken !== "") {
-    if (typeof rawToken !== "string") {
-      return { error: { status: 400, message: "Invalid request" } };
-    }
-    const linkSecret = process.env.DOWNLOAD_LINK_SECRET;
-    if (!linkSecret) {
-      return { error: { status: 500, message: GENERIC_ERROR, log: "DOWNLOAD_LINK_SECRET missing" } };
-    }
-    const tok = verifyUpdatesAddToken(from, rawToken, linkSecret, nowUnix);
-    if (!tok.ok) {
-      return { error: { status: 400, message: "Invalid request" } };
-    }
-    offerExpiresAt = tok.expiresAt;
+  if (rawToken == null || rawToken === "") {
+    return { error: { status: 400, message: "Invalid request" } };
   }
-  return { from, offerExpiresAt };
+  if (typeof rawToken !== "string") {
+    return { error: { status: 400, message: "Invalid request" } };
+  }
+  const linkSecret = process.env.DOWNLOAD_LINK_SECRET;
+  if (!linkSecret) {
+    return { error: { status: 500, message: GENERIC_ERROR, log: "DOWNLOAD_LINK_SECRET missing" } };
+  }
+  const tok = verifyUpdatesAddToken(from, rawToken, linkSecret, nowUnix);
+  if (!tok.ok) {
+    return { error: { status: 400, message: "Invalid request" } };
+  }
+  return { from, offerExpiresAt: tok.expiresAt };
 }
 
 function makeHandler(StripeCtor, { report = reportError } = {}) {
@@ -118,7 +118,8 @@ function makeHandler(StripeCtor, { report = reportError } = {}) {
         firstYear: validated.firstYear,
       });
 
-      const session = await stripe.checkout.sessions.create(params);
+      const idempotencyKey = updatesSessionIdempotencyKey(validated.ownerRef, validated.firstYear);
+      const session = await stripe.checkout.sessions.create(params, { idempotencyKey });
       if (!session.client_secret) {
         console.error("create-updates-session: session has no client_secret");
         return res.status(500).json({ error: GENERIC_ERROR });

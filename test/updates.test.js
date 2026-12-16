@@ -17,6 +17,7 @@ const {
   StripeSessionEntitlements,
   resolveUpdatesState,
   updatesLinePeriodEndIso,
+  pickUpdatesSubscription,
 } = require("../api/_digital/entitlement");
 const updatesSessionHandler = require("../api/create-updates-session");
 const download = require("../api/download");
@@ -70,20 +71,37 @@ function setUpdatesEnv() {
   process.env.UPDATES_ENABLED = "1";
   process.env.STRIPE_PRICE_UPDATES_YEARLY = "price_updates";
   process.env.STRIPE_COUPON_UPDATES_FIRST_YEAR = "coupon_updates_10";
+  process.env.DOWNLOAD_LINK_SECRET = "test-secret-32chars-minimum!!!!!";
+}
+
+function updatesAddToken(sessionId, createdUnix, secret = process.env.DOWNLOAD_LINK_SECRET) {
+  const x = createdUnix + config.UPDATES_ADD_WINDOW_DAYS * 86400;
+  return formatUpdatesAddToken(secret, sessionId, x);
 }
 
 function fakeStripeCtor(hooks = {}) {
-  const calls = { create: [], retrieve: [], list: { subscriptions: [], invoicePayments: [] }, invoices: {}, paymentIntents: {}, subscriptions: {} };
+  const calls = { create: [], retrieve: [], update: [], list: { subscriptions: [], invoicePayments: [] }, invoices: {}, paymentIntents: {}, subscriptions: {} };
   class FakeStripe {
     constructor(key, opts) { this.key = key; this.opts = opts; }
     get checkout() {
       return {
         sessions: {
-          create: async (params) => { calls.create.push(params); return hooks.createResult || { client_secret: "cs_sec" }; },
+          create: async (params, opts) => {
+            calls.create.push(params);
+            if (opts && opts.idempotencyKey) {
+              calls.createIdempotency = calls.createIdempotency || [];
+              calls.createIdempotency.push(opts.idempotencyKey);
+            }
+            return hooks.createResult || { client_secret: "cs_sec" };
+          },
           retrieve: async (id, opts) => {
             calls.retrieve.push({ id, opts });
             if (hooks.retrieveError) throw hooks.retrieveError;
             return hooks.retrieveResult;
+          },
+          update: async (id, params) => {
+            calls.update.push({ id, params });
+            return hooks.updateResult || { id, client_secret: "cs_sec", ...params };
           },
         },
       };
@@ -240,6 +258,19 @@ describe("flag-off digital session snapshot", () => {
       { method: "POST", body: { edition: "mac", updates: true, code: "FRIEND" } }, res);
     assert.strictEqual(res.statusCode, 400);
   });
+  test("updates true ignored when flag off (normal payment session)", async () => {
+    setBaseEnv();
+    process.env.DIGITAL_CHECKOUT_ENABLED = "1";
+    process.env.DOWNLOAD_LINK_SECRET = "test-secret-32chars-minimum!!!!!";
+    const { FakeStripe, calls } = fakeStripeCtor({
+      createResult: { client_secret: "sec", id: "cs_new", created: 1_700_000 },
+    });
+    const res = mockRes();
+    await digitalSession.makeHandler(FakeStripe)(
+      { method: "POST", body: { edition: "mac", updates: true }, headers: { host: "www.dobi.guide" } }, res);
+    assert.strictEqual(res.statusCode, 200);
+    assert.strictEqual(calls.create[0].mode, "payment");
+  });
 });
 
 describe("combined digital session params", () => {
@@ -280,6 +311,12 @@ describe("7-day add window", () => {
     assert.strictEqual(withinAddWindow(created, created + window - 60), true);
     assert.strictEqual(withinAddWindow(created, created + window + 60), false);
   });
+  test("created+7d inside, +1s outside", () => {
+    const created = 2_500_000;
+    const window = 7 * 86400;
+    assert.strictEqual(withinAddWindow(created, created + window), true);
+    assert.strictEqual(withinAddWindow(created, created + window + 1), false);
+  });
 });
 
 describe("validateBaseForUpdatesAdd", () => {
@@ -293,6 +330,68 @@ describe("validateBaseForUpdatesAdd", () => {
     const { FakeStripe } = fakeStripeCtor({ retrieveResult: session });
     const r = await validateBaseForUpdatesAdd(new FakeStripe("sk_test"), "cs_1", { nowUnix: now });
     assert.strictEqual(r.ok, false);
+  });
+});
+
+describe("pickUpdatesSubscription", () => {
+  test("skips void, prefers active/trialing, then newest lapsed", () => {
+    const session = { mode: "payment" };
+    const listed = {
+      data: [
+        { id: "sub_void", status: "active", created: 300, metadata: { product_line: "updates", updates_void: "yes" } },
+        { id: "sub_lapsed_new", status: "canceled", created: 250, metadata: { product_line: "updates" } },
+        { id: "sub_lapsed_old", status: "past_due", created: 200, metadata: { product_line: "updates" } },
+        { id: "sub_active", status: "active", created: 100, metadata: { product_line: "updates" } },
+      ],
+    };
+    assert.strictEqual(pickUpdatesSubscription(listed, session).id, "sub_active");
+    const onlyLapsed = {
+      data: [
+        { id: "sub_lapsed_old", status: "canceled", created: 100, metadata: { product_line: "updates" } },
+        { id: "sub_lapsed_new", status: "past_due", created: 200, metadata: { product_line: "updates" } },
+      ],
+    };
+    assert.strictEqual(pickUpdatesSubscription(onlyLapsed, session).id, "sub_lapsed_new");
+  });
+});
+
+describe("flag-off download entitlement", () => {
+  test("succeeds without subscriptions.list even when customer present", async () => {
+    setBaseEnv();
+    process.env.DOWNLOAD_LINK_SECRET = "test-secret-32chars-minimum!!!!!";
+    process.env.R2_ACCOUNT_ID = "a";
+    process.env.R2_ACCESS_KEY_ID = "b";
+    process.env.R2_SECRET_ACCESS_KEY = "c";
+    process.env.R2_BUCKET = "bucket";
+    const secret = process.env.DOWNLOAD_LINK_SECRET;
+    const NOW = new Date("2026-12-01T12:00:00Z");
+    const expiry = Math.floor(NOW.getTime() / 1000) + 3600;
+    const q = {
+      s: "cs_flagoff", e: "mac", x: String(expiry),
+      t: linkToken(secret, "cs_flagoff", "mac", expiry),
+    };
+    const session = {
+      id: "cs_flagoff", status: "complete", payment_status: "paid", mode: "payment",
+      customer: "cus_throw",
+      metadata: { product_line: "digital", edition: "mac", release: "1.5.1" },
+      payment_intent: { id: "pi_1", latest_charge: { refunded: false, disputed: false } },
+      created: 1,
+    };
+    const { FakeStripe, calls } = fakeStripeCtor({
+      retrieveResult: session,
+      subscriptionsList: () => { throw new Error("subscriptions.list must not run"); },
+    });
+    const h = download.makeHandler({
+      Stripe: FakeStripe,
+      now: () => NOW,
+      presign: () => "https://r2.example/file.zip",
+    });
+    const res = mockRes();
+    await h({ method: "GET", url: "/download", query: q }, res);
+    assert.strictEqual(res.statusCode, 302);
+    assert.strictEqual(calls.list.subscriptions.length, 0);
+    const expand = calls.retrieve[0] && calls.retrieve[0].opts && calls.retrieve[0].opts.expand;
+    assert.deepStrictEqual(expand, ["payment_intent.latest_charge"]);
   });
 });
 
@@ -394,9 +493,13 @@ describe("download upgrade log and interstitial", () => {
       entitlementsFor: () => new StripeSessionEntitlements(new FakeStripe("k")),
     });
     const res = mockRes();
-    await h({ method: "GET", url: "/api/download", query: link() }, res);
+    const q = link();
+    await h({ method: "GET", url: "/api/download", query: q }, res);
     assert.strictEqual(res.statusCode, 200);
     assert.match(String(res.body), /Download DoBi 1\.7\.0/);
+    const continueHref = download.continueDownloadUrl(
+      { sessionId: q.s, edition: q.e, expiresAt: Number(q.x) }, q.t);
+    assert.ok(String(res.body).includes(continueHref), `expected body to include ${continueHref}`);
     assert.strictEqual(calls.subscriptionsUpdate, undefined);
 
     const head = mockRes();
@@ -576,6 +679,17 @@ describe("resolveUpdatesState lapsed paidThrough", () => {
   });
 });
 
+describe("create-updates-session auth and handler", () => {
+  test("rejects bare from without signed u1 token", async () => {
+    setUpdatesEnv();
+    const { FakeStripe } = fakeStripeCtor({ retrieveResult: { id: "cs_add" } });
+    const res = mockRes();
+    await updatesSessionHandler.makeHandler(FakeStripe)(
+      { method: "POST", body: { from: "cs_add" }, headers: {} }, res);
+    assert.strictEqual(res.statusCode, 400);
+  });
+});
+
 describe("create-updates-session handler pricing window", () => {
   const BASE_CREATED = 1_000_000;
 
@@ -595,13 +709,14 @@ describe("create-updates-session handler pricing window", () => {
   test("inside 7 days applies coupon and first_year_29", async () => {
     setUpdatesEnv();
     const now = BASE_CREATED + 3600;
+    const t = updatesAddToken("cs_add", BASE_CREATED);
     const { FakeStripe, calls } = fakeStripeCtor({ retrieveResult: paidBase() });
     const res = mockRes();
     const origNow = Date.now;
     Date.now = () => now * 1000;
     try {
       await updatesSessionHandler.makeHandler(FakeStripe)(
-        { method: "POST", body: { from: "cs_add" }, headers: {} }, res);
+        { method: "POST", body: { from: "cs_add", t }, headers: {} }, res);
     } finally {
       Date.now = origNow;
     }
@@ -609,18 +724,20 @@ describe("create-updates-session handler pricing window", () => {
     const p = calls.create[0];
     assert.deepStrictEqual(p.discounts, [{ coupon: "coupon_updates_10" }]);
     assert.strictEqual(p.metadata.price_kind, "first_year_29");
+    assert.strictEqual(calls.createIdempotency[0], "updates-add-cs_add-first_year_29");
   });
 
   test("after 7 days + 60s is standard_39 without coupon", async () => {
     setUpdatesEnv();
     const now = BASE_CREATED + 7 * 86400 + 60;
+    const t = formatUpdatesAddToken(process.env.DOWNLOAD_LINK_SECRET, "cs_add", now + 3600);
     const { FakeStripe, calls } = fakeStripeCtor({ retrieveResult: paidBase() });
     const res = mockRes();
     const origNow = Date.now;
     Date.now = () => now * 1000;
     try {
       await updatesSessionHandler.makeHandler(FakeStripe)(
-        { method: "POST", body: { from: "cs_add" }, headers: {} }, res);
+        { method: "POST", body: { from: "cs_add", t }, headers: {} }, res);
     } finally {
       Date.now = origNow;
     }
@@ -628,16 +745,18 @@ describe("create-updates-session handler pricing window", () => {
     const p = calls.create[0];
     assert.strictEqual(p.discounts, undefined);
     assert.strictEqual(p.metadata.price_kind, "standard_39");
+    assert.strictEqual(calls.createIdempotency[0], "updates-add-cs_add-standard_39");
   });
 
   test("refunded base and active subscription are refused", async () => {
     setUpdatesEnv();
+    const t = updatesAddToken("cs_add", BASE_CREATED);
     const refunded = paidBase();
     refunded.payment_intent.latest_charge.refunded = true;
     const { FakeStripe } = fakeStripeCtor({ retrieveResult: refunded });
     let res = mockRes();
     await updatesSessionHandler.makeHandler(FakeStripe)(
-      { method: "POST", body: { from: "cs_add" } }, res);
+      { method: "POST", body: { from: "cs_add", t }, headers: {} }, res);
     assert.strictEqual(res.statusCode, 400);
 
     const { FakeStripe: FS2 } = fakeStripeCtor({
@@ -650,9 +769,31 @@ describe("create-updates-session handler pricing window", () => {
     Date.now = () => nowInWindow * 1000;
     try {
       await updatesSessionHandler.makeHandler(FS2)(
-        { method: "POST", body: { from: "cs_add" }, headers: {} }, res);
+        { method: "POST", body: { from: "cs_add", t }, headers: {} }, res);
     } finally {
       Date.now = origNow2;
+    }
+    assert.strictEqual(res.statusCode, 400);
+  });
+
+  test("open dispute on base rejects add like download", async () => {
+    setUpdatesEnv();
+    const now = BASE_CREATED + 3600;
+    const t = updatesAddToken("cs_add", BASE_CREATED);
+    const base = paidBase();
+    base.payment_intent.latest_charge.disputed = true;
+    const { FakeStripe } = fakeStripeCtor({
+      retrieveResult: base,
+      disputes: { data: [{ status: "needs_response" }], has_more: false },
+    });
+    const res = mockRes();
+    const origNow = Date.now;
+    Date.now = () => now * 1000;
+    try {
+      await updatesSessionHandler.makeHandler(FakeStripe)(
+        { method: "POST", body: { from: "cs_add", t }, headers: {} }, res);
+    } finally {
+      Date.now = origNow;
     }
     assert.strictEqual(res.statusCode, 400);
   });

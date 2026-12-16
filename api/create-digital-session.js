@@ -23,7 +23,9 @@ const {
   isEdition,
   digitalCheckoutEnabled,
   updatesEnabled,
+  UPDATES_ADD_WINDOW_DAYS,
 } = require("./_digital/digital-config");
+const { formatUpdatesAddToken } = require("./_digital/link-token");
 const { lineOf } = require("./_digital/releases");
 const {
   updatesPriceEnv,
@@ -191,10 +193,7 @@ function makeHandler(StripeCtor, { report = reportError } = {}) {
     }
 
     const wantsUpdates = body.updates === true || body.updates === "true" || body.updates === 1;
-    if (wantsUpdates) {
-      if (!updatesEnabled()) {
-        return res.status(400).json({ error: "Invalid request" });
-      }
+    if (wantsUpdates && updatesEnabled()) {
       if (typeof body.code === "string" && body.code.trim() !== "") {
         return res.status(400).json({ error: "Invalid request" });
       }
@@ -223,13 +222,25 @@ function makeHandler(StripeCtor, { report = reportError } = {}) {
     const stripe = new StripeCtor(secret, { apiVersion: API_VERSION });
     try {
       const discount = attachUpdates ? null : await resolvePromotionCodeId(stripe, body.code);
+      const origin = baseUrl(req);
       const session = await stripe.checkout.sessions.create(
-        buildSessionParams(edition, priceId, baseUrl(req), discount, {
+        buildSessionParams(edition, priceId, origin, discount, {
           attachUpdates,
           updatesPriceId,
           updatesCouponId: updatesCouponId && updatesCouponId.trim(),
         })
       );
+      if (!attachUpdates && updatesEnabled() && session.id) {
+        const linkSecret = process.env.DOWNLOAD_LINK_SECRET;
+        if (linkSecret) {
+          const created = Number(session.created) || Math.floor(Date.now() / 1000);
+          const offerX = created + UPDATES_ADD_WINDOW_DAYS * 86400;
+          const addT = formatUpdatesAddToken(linkSecret, session.id, offerX);
+          await stripe.checkout.sessions.update(session.id, {
+            return_url: `${origin}/order-success.html?session_id=${session.id}&type=digital&add_t=${encodeURIComponent(addT)}`,
+          });
+        }
+      }
       if (!session.client_secret) {
         console.error("create-digital-session: session has no client_secret");
         return res.status(500).json({ error: GENERIC_ERROR });

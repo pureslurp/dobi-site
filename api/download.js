@@ -66,6 +66,16 @@ function isBeyondBaseLine(version, baseLine) {
   return compareLine(lineOf(version), baseLine) > 0;
 }
 
+function continueDownloadUrl(link, token) {
+  const params = new URLSearchParams();
+  params.set("s", link.sessionId);
+  params.set("e", link.edition);
+  params.set("x", String(link.expiresAt));
+  params.set("t", token);
+  params.set("go", "1");
+  return `/download?${params.toString()}`;
+}
+
 async function writeUpgradeLog(stripe, subscriptionId, version, nowDate) {
   if (!subscriptionId) return true;
   const iso = nowDate.toISOString();
@@ -175,9 +185,8 @@ function makeHandler({ Stripe, presign = presignR2Get, now = () => new Date(), e
         return res.end();
       }
       if (!go) {
-        const u = new URL(req.url || "/", "http://localhost");
-        u.searchParams.set("go", "1");
-        return interstitialPage(res, `${u.pathname}${u.search}`, resolved.version);
+        const token = typeof q.t === "string" ? q.t : "";
+        return interstitialPage(res, continueDownloadUrl(link, token), resolved.version);
       }
       if (flagOn && verdict.subscriptionId) {
         try {
@@ -213,3 +222,4 @@ module.exports.makeHandler = makeHandler;
 module.exports.isBeyondBaseLine = isBeyondBaseLine;
 module.exports.writeUpgradeLog = writeUpgradeLog;
 module.exports.upgradeMark = upgradeMark;
+module.exports.continueDownloadUrl = continueDownloadUrl;

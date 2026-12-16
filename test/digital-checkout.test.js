@@ -531,7 +531,7 @@ describe("entitlement (Phase 1: Stripe session check)", () => {
         mode: undefined,
       },
     });
-    assert.deepStrictEqual(calls.retrieve[0], { id: "cs_test_1", opts: { expand: ["payment_intent.latest_charge", "subscription"] } });
+    assert.deepStrictEqual(calls.retrieve[0], { id: "cs_test_1", opts: { expand: ["payment_intent.latest_charge"] } });
   });
   const cases = [
     ["refunded", paidSession({ payment_intent: { latest_charge: { refunded: true, disputed: false } } })],

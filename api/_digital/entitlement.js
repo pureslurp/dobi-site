@@ -4,10 +4,10 @@
 const {
   PRODUCT_LINE,
   PAID_STATUSES,
-  CLEARED_DISPUTE_STATUSES,
   GRANDFATHER_LINE,
   UPDATES_LAUNCHED_AT,
   isEdition,
+  updatesEnabled,
 } = require("./digital-config");
 const { effectiveBaseLine } = require("./releases");
 const {
@@ -15,6 +15,8 @@ const {
   updatesPriceEnv,
   paymentIntentIdFromInvoice,
   chargeFromPaymentIntent,
+  chargeDenyReason,
+  disputesCleared,
 } = require("./updates-checkout");
 
 const DENY = (reason) => ({ allowed: false, reason });
@@ -59,25 +61,6 @@ function updatesLineNetAmountCents(line) {
     (sum, d) => sum + (Number(d.amount) || 0), 0
   );
   return Math.max(0, amount - discounts);
-}
-
-/** @returns {null | 'refunded' | 'disputed'} */
-async function chargeDenyReason(stripe, charge, paymentIntentId) {
-  if (!charge || typeof charge !== "object") return null;
-  if (charge.refunded) return "refunded";
-  if (charge.disputed) {
-    const cleared = await disputesCleared(stripe, paymentIntentId);
-    if (!cleared) return "disputed";
-  }
-  return null;
-}
-
-async function disputesCleared(stripe, paymentIntentId) {
-  if (!paymentIntentId) return false;
-  const list = await stripe.disputes.list({ payment_intent: paymentIntentId, limit: 10 });
-  const disputes = (list && list.data) || [];
-  if (!disputes.length || (list && list.has_more)) return false;
-  return disputes.every((d) => CLEARED_DISPUTE_STATUSES.includes(d.status));
 }
 
 async function firstPaidInvoice(stripe, subscriptionId) {
@@ -137,23 +120,42 @@ async function latestPaidThroughFromInvoices(stripe, subscriptionId, priceId) {
   return null;
 }
 
-function pickUpdatesSubscription(listed, session) {
+const LAPSED_SUBSCRIPTION_STATUSES = new Set(["past_due", "canceled", "unpaid"]);
+
+function collectUpdatesSubscriptionCandidates(listed, session) {
   const data = (listed && listed.data) || [];
+  const candidates = [];
   for (const sub of data) {
-    if ((sub.metadata || {}).product_line === UPDATES_PRODUCT_LINE) return sub;
-  }
-  if (session.mode === "subscription") {
+    if (subscriptionMetadataVoid(sub)) continue;
+    const sm = sub.metadata || {};
+    if (sm.product_line === UPDATES_PRODUCT_LINE) {
+      candidates.push(sub);
+      continue;
+    }
+    if (session.mode !== "subscription") continue;
     const subRef = session.subscription;
     const subId = typeof subRef === "string" ? subRef : subRef && subRef.id;
-    if (subId) {
-      const hit = data.find((s) => s.id === subId);
-      if (hit) return hit;
-    }
-    for (const sub of data) {
-      const sm = sub.metadata || {};
-      if (sm.product_line === PRODUCT_LINE && sm.owner_kind === "combined") return sub;
+    if (subId && sub.id === subId) {
+      candidates.push(sub);
+    } else if (sm.product_line === PRODUCT_LINE && sm.owner_kind === "combined") {
+      candidates.push(sub);
     }
   }
+  return candidates;
+}
+
+function pickUpdatesSubscription(listed, session) {
+  const candidates = collectUpdatesSubscriptionCandidates(listed, session);
+  if (!candidates.length) return null;
+  const byNewest = (a, b) => (Number(b.created) || 0) - (Number(a.created) || 0);
+  const active = candidates
+    .filter((s) => s.status === "active" || s.status === "trialing")
+    .sort(byNewest);
+  if (active.length) return active[0];
+  const lapsed = candidates
+    .filter((s) => LAPSED_SUBSCRIPTION_STATUSES.has(s.status))
+    .sort(byNewest);
+  if (lapsed.length) return lapsed[0];
   return null;
 }
 
@@ -241,9 +243,12 @@ class StripeSessionEntitlements {
       return DENY("unsupported_asset");
     }
     let session;
+    const flagOn = updatesEnabled();
     try {
       session = await this.stripe.checkout.sessions.retrieve(subject.id, {
-        expand: ["payment_intent.latest_charge", "subscription"],
+        expand: flagOn
+          ? ["payment_intent.latest_charge", "subscription"]
+          : ["payment_intent.latest_charge"],
       });
     } catch (err) {
       if (err && (err.statusCode === 404 || err.code === "resource_missing")) {
@@ -274,11 +279,15 @@ class StripeSessionEntitlements {
         updatesLaunchedAt: UPDATES_LAUNCHED_AT,
       });
 
-    const resolved = await resolveUpdatesState(this.stripe, session);
-    const updates = resolved.state === "none"
-      ? { state: "none" }
-      : { state: resolved.state, ...(resolved.paidThrough ? { paidThrough: resolved.paidThrough } : {}) };
-    const subscriptionId = resolved.subscriptionId;
+    let updates = { state: "none" };
+    let subscriptionId;
+    if (flagOn) {
+      const resolved = await resolveUpdatesState(this.stripe, session);
+      updates = resolved.state === "none"
+        ? { state: "none" }
+        : { state: resolved.state, ...(resolved.paidThrough ? { paidThrough: resolved.paidThrough } : {}) };
+      subscriptionId = resolved.subscriptionId;
+    }
 
     return {
       allowed: true,
@@ -302,4 +311,6 @@ module.exports = {
   updatesLineOnInvoice,
   updatesLinePeriodEndIso,
   isUpdatesInvoiceLine,
+  pickUpdatesSubscription,
+  collectUpdatesSubscriptionCandidates,
 };
