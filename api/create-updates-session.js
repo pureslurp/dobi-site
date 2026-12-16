@@ -29,6 +29,30 @@ function parseBody(req) {
   return body || {};
 }
 
+function parseFromAndToken(body, nowUnix) {
+  const from = body.from;
+  if (typeof from !== "string" || !from.startsWith("cs_")) {
+    return { error: { status: 400, message: "Invalid request" } };
+  }
+  let offerExpiresAt = null;
+  const rawToken = body.t;
+  if (rawToken != null && rawToken !== "") {
+    if (typeof rawToken !== "string") {
+      return { error: { status: 400, message: "Invalid request" } };
+    }
+    const linkSecret = process.env.DOWNLOAD_LINK_SECRET;
+    if (!linkSecret) {
+      return { error: { status: 500, message: GENERIC_ERROR, log: "DOWNLOAD_LINK_SECRET missing" } };
+    }
+    const tok = verifyUpdatesAddToken(from, rawToken, linkSecret, nowUnix);
+    if (!tok.ok) {
+      return { error: { status: 400, message: "Invalid request" } };
+    }
+    offerExpiresAt = tok.expiresAt;
+  }
+  return { from, offerExpiresAt };
+}
+
 function makeHandler(StripeCtor, { report = reportError } = {}) {
   return async function handler(req, res) {
     res.setHeader("Content-Type", "application/json");
@@ -51,29 +75,13 @@ function makeHandler(StripeCtor, { report = reportError } = {}) {
     if (!body) {
       return res.status(400).json({ error: "Invalid JSON body" });
     }
-    const from = body.from;
-    if (typeof from !== "string" || !from.startsWith("cs_")) {
-      return res.status(400).json({ error: "Invalid request" });
-    }
-
     const nowUnix = Math.floor(Date.now() / 1000);
-    let offerExpiresAt = null;
-    const rawToken = body.t;
-    if (rawToken != null && rawToken !== "") {
-      if (typeof rawToken !== "string") {
-        return res.status(400).json({ error: "Invalid request" });
-      }
-      const linkSecret = process.env.DOWNLOAD_LINK_SECRET;
-      if (!linkSecret) {
-        console.error("create-updates-session: DOWNLOAD_LINK_SECRET missing for signed add link");
-        return res.status(500).json({ error: GENERIC_ERROR });
-      }
-      const tok = verifyUpdatesAddToken(from, rawToken, linkSecret, nowUnix);
-      if (!tok.ok) {
-        return res.status(400).json({ error: "Invalid request" });
-      }
-      offerExpiresAt = tok.expiresAt;
+    const parsed = parseFromAndToken(body, nowUnix);
+    if (parsed.error) {
+      if (parsed.error.log) console.error(`create-updates-session: ${parsed.error.log}`);
+      return res.status(parsed.error.status).json({ error: parsed.error.message });
     }
+    const { from, offerExpiresAt } = parsed;
 
     const priceId = process.env[updatesPriceEnv()];
     if (!priceId || !priceId.startsWith("price_")) {
@@ -87,6 +95,9 @@ function makeHandler(StripeCtor, { report = reportError } = {}) {
       const validated = await validateBaseForUpdatesAdd(stripe, from, { nowUnix, offerExpiresAt });
       if (!validated.ok) {
         return res.status(validated.status).json({ error: validated.error });
+      }
+      if (body.preview === true || body.preview === "true") {
+        return res.status(200).json({ firstYear: validated.firstYear });
       }
       if (validated.firstYear && (!couponId || !couponId.trim())) {
         console.error("create-updates-session: coupon env missing for first-year offer");
@@ -127,3 +138,4 @@ function makeHandler(StripeCtor, { report = reportError } = {}) {
 
 module.exports = makeHandler(require("stripe"));
 module.exports.makeHandler = makeHandler;
+module.exports.parseFromAndToken = parseFromAndToken;

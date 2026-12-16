@@ -758,7 +758,7 @@ describe("checkout.html edition mode", () => {
   test("digital editions post to the digital endpoint and skip shipping", () => {
     assert.match(html, /DIGITAL_EDITIONS = \["mac", "mac-ssd", "windows", "windows-ssd"\]/);
     assert.match(html, /edition \? "\/api\/create-digital-session" : "\/api\/create-embedded-session"/);
-    assert.match(html, /\/\/ digital: no shipping quote/);
+    assert.match(html, /no shipping quote/);
     assert.match(html, /if \(!platform && !edition && !updatesAddFrom\)/);
   });
   test("a friend code from the URL is sent only for a digital edition", () => {

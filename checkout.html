@@ -388,6 +388,7 @@
   var lastQuotedAddressKey = null;
   var inFlightRequest = null;
   var pendingEvent = null;
+  var bootstrapGeneration = 0;
 
   function makeAddressKey(shippingAddress) {
     if (!shippingAddress || typeof shippingAddress !== "object") {
@@ -428,6 +429,7 @@
   }
 
   function bootstrap() {
+    var loadGeneration = ++bootstrapGeneration;
     if (!platform && !edition && !updatesAddFrom) {
       showBadPlatform();
       return;
@@ -448,6 +450,7 @@
         return fetchPublishableKey();
       })
       .then(function (_ref) {
+        if (loadGeneration !== bootstrapGeneration) return;
         var res = _ref.res;
         var data = _ref.data;
         if (!res.ok || !data.publishableKey) {
@@ -470,6 +473,7 @@
           );
         }
         return fetchClientSecret(platform).then(function (clientSecret) {
+          if (loadGeneration !== bootstrapGeneration) return null;
           var appearance = {
             theme: "night",
             variables: {
@@ -489,6 +493,7 @@
         });
       })
       .then(function (_ref) {
+        if (!_ref || loadGeneration !== bootstrapGeneration) return;
         var checkout = _ref.checkout;
         checkoutInstance = checkout;
         var checkoutForm = checkout.createForm();
@@ -542,8 +547,8 @@
         
         checkoutForm.on("change", function (event) {
           if (event && event.value) lastFormValue = event.value;
-          if (edition) {
-            // digital: no shipping quote; clear the US-only note once fixed
+          if (edition || updatesAddFrom) {
+            // digital / Updates add: no shipping quote; clear the US-only note once fixed
             if (countryAllowed(event.value)) setInlineMessage("");
             return;
           }
@@ -572,7 +577,7 @@
         });
         
         checkoutForm.on("confirm", function (event) {
-          if (edition) {
+          if (edition || updatesAddFrom) {
             // Expected case, not an error: inline note, form stays, no report.
             // The confirm event has no billingAddress: ask the form, then fall back.
             // Any lookup failure fails open (the server refuses non-US keys).

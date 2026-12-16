@@ -168,27 +168,28 @@ function makeHandler({ Stripe, presign = presignR2Get, now = () => new Date(), e
     const go = q.go === "1" || q.go === 1;
     const isHead = req.method === "HEAD";
 
-    if (beyond && !go) {
+    if (beyond) {
       if (isHead) {
         res.statusCode = 200;
         res.setHeader("Cache-Control", "no-store");
         return res.end();
       }
-      const u = new URL(req.url || "/", "http://localhost");
-      u.searchParams.set("go", "1");
-      return interstitialPage(res, `${u.pathname}${u.search}`, resolved.version);
-    }
-
-    if (beyond && go && !isHead && flagOn && verdict.subscriptionId) {
-      try {
-        const stripe = new Stripe(stripeKey, { apiVersion: API_VERSION });
-        await writeUpgradeLog(stripe, verdict.subscriptionId, resolved.version, nowDate);
-      } catch (err) {
-        console.error("download: upgrade log failed -", err && err.message);
+      if (!go) {
+        const u = new URL(req.url || "/", "http://localhost");
+        u.searchParams.set("go", "1");
+        return interstitialPage(res, `${u.pathname}${u.search}`, resolved.version);
+      }
+      if (flagOn && verdict.subscriptionId) {
+        try {
+          const stripe = new Stripe(stripeKey, { apiVersion: API_VERSION });
+          await writeUpgradeLog(stripe, verdict.subscriptionId, resolved.version, nowDate);
+        } catch (err) {
+          console.error("download: upgrade log failed -", err && err.message);
+          return page(res, "unavailable");
+        }
+      } else if (flagOn) {
         return page(res, "unavailable");
       }
-    } else if (beyond && go && !isHead && flagOn && !verdict.subscriptionId) {
-      return page(res, "unavailable");
     }
 
     const key = resolved.r2_key;

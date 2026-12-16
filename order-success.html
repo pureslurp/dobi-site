@@ -104,7 +104,7 @@
   </p>
   <div id="updates-add-card" class="confirm-card" style="margin-top:1.5rem;text-align:left" hidden>
     <h2 class="section-title" style="font-size:1.25rem">Add DoBi Updates</h2>
-    <p class="confirm-detail">Get every new DoBi version for <strong>$29 for the first year</strong> (this offer is available for 7 days after purchase), then $39/yr. Cancel anytime.</p>
+    <p class="confirm-detail" id="updates-add-copy">Get every new DoBi version for <strong>$29 for the first year</strong> (this offer is available for 7 days after purchase), then $39/yr. Cancel anytime.</p>
     <a href="#" class="btn" id="updates-add-btn">Add DoBi Updates for $29</a>
   </div>
   <script>
@@ -131,9 +131,28 @@
       if (!data.updatesEnabled || !sessionId || combinedUpdates || typeUpdates) return;
       var card = document.getElementById("updates-add-card");
       var btn = document.getElementById("updates-add-btn");
+      var copy = document.getElementById("updates-add-copy");
       if (!card || !btn) return;
-      card.hidden = false;
-      btn.href = "checkout.html?updates=add&from=" + encodeURIComponent(sessionId);
+      var href = "checkout.html?updates=add&from=" + encodeURIComponent(sessionId);
+      fetch("/api/create-updates-session", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ from: sessionId, preview: true }),
+      }).then(function (r) { return r.json().then(function (body) { return { ok: r.ok, body: body }; }); })
+        .then(function (result) {
+          if (!result.ok || !result.body) return;
+          if (result.body.firstYear === false) {
+            if (copy) {
+              copy.textContent = "Get every new DoBi version for $39/yr. Cancel anytime.";
+            }
+            btn.textContent = "Add DoBi Updates for $39";
+          }
+          card.hidden = false;
+          btn.href = href;
+        }).catch(function () {
+          card.hidden = false;
+          btn.href = href;
+        });
     }).catch(function () {});
   })();
   </script>

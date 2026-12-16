@@ -109,11 +109,16 @@ function resolveVersion({ manifest, edition, baseLine, updates }) {
     entitledLines = allLines(manifest);
   } else if (state === "lapsed") {
     const paidThrough = updates.paidThrough;
+    const paidThroughMs = paidThrough ? Date.parse(paidThrough) : NaN;
     entitledLines = [baseLine];
     for (const L of allLines(manifest)) {
       if (L === baseLine) continue;
       const start = lineStart(manifest, L);
-      if (start && paidThrough && start <= paidThrough) entitledLines.push(L);
+      const startMs = start ? Date.parse(start) : NaN;
+      if (start && paidThrough && !Number.isNaN(paidThroughMs) && !Number.isNaN(startMs)
+        && startMs <= paidThroughMs) {
+        entitledLines.push(L);
+      }
     }
   } else {
     entitledLines = [baseLine];

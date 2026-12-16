@@ -107,16 +107,23 @@ async function validateBaseForUpdatesAdd(stripe, sessionId, { nowUnix, offerExpi
 
   const pi = session.payment_intent;
   const charge = pi && typeof pi === "object" ? pi.latest_charge : null;
-  if (charge && typeof charge === "object" && charge.refunded) {
-    return { ok: false, status: 400, error: "Invalid request" };
+  if (charge && typeof charge === "object") {
+    if (charge.refunded) {
+      return { ok: false, status: 400, error: "Invalid request" };
+    }
+    if (charge.disputed) {
+      return { ok: false, status: 400, error: "Invalid request" };
+    }
   }
 
+  let firstYear;
   if (offerExpiresAt != null) {
     if (now > offerExpiresAt) {
       return { ok: false, status: 400, error: "Invalid request" };
     }
-  } else if (!withinAddWindow(session.created, now)) {
-    return { ok: false, status: 400, error: "Invalid request" };
+    firstYear = true;
+  } else {
+    firstYear = withinAddWindow(session.created, now);
   }
 
   const customerId = typeof session.customer === "string" ? session.customer : session.customer && session.customer.id;
@@ -145,7 +152,7 @@ async function validateBaseForUpdatesAdd(stripe, sessionId, { nowUnix, offerExpi
     edition,
     ownerKind,
     baseLine,
-    firstYear: true,
+    firstYear,
     ownerRef: session.id,
     ownerPi,
     customerId,
