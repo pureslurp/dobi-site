@@ -6,6 +6,12 @@
  * Subcommands: setup | api | sessions | verify <cs_id> | cleanup
  */
 import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const scriptPath = fileURLToPath(import.meta.url);
+const CLOCK_NAME_PREFIX = "spike-b21-";
+const FORM_RETURN_URL = "https://example.invalid/r?session_id={CHECKOUT_SESSION_ID}";
 
 const API_VERSION = "2026-03-25.dahlia";
 const STRIPE_BASE = "https://api.stripe.com/v1";
@@ -159,12 +165,51 @@ function finishRun(store, run) {
   printSummary(run);
 }
 
-function recordCheck(run, key, status, detail = {}) {
+function recordCheck(run, key, verdict, detail = {}) {
   run.checks[key] = {
-    status,
     at: new Date().toISOString(),
     ...detail,
+    status: verdict,
   };
+}
+
+function sleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function linePriceId(line) {
+  const price = line?.pricing?.price_details?.price;
+  if (!price) return null;
+  if (typeof price === "string") return price;
+  if (typeof price === "object" && price.id) return price.id;
+  return null;
+}
+
+function lineTaxCents(line) {
+  return (line?.taxes || []).reduce((sum, t) => sum + (Number(t.amount) || 0), 0);
+}
+
+async function waitForTestClockReady(clockId, { attempts = 40, delayMs = 750 } = {}) {
+  for (let i = 0; i < attempts; i += 1) {
+    const clock = await stripeRequest("GET", `/test_helpers/test_clocks/${clockId}`);
+    if (clock.status === "ready") return clock;
+    await sleep(delayMs);
+  }
+  throw new Error(`test clock ${clockId} did not reach ready`);
+}
+
+async function searchSpikeSubscriptions({ retries = 6, delayMs = 2000 } = {}) {
+  let last = null;
+  for (let i = 0; i < retries; i += 1) {
+    last = await stripeRequest("GET", "/subscriptions/search", {
+      query: `metadata['spike']:'${SPIKE}'`,
+      limit: 5,
+    });
+    const n = last.total_count ?? (last.data || []).length;
+    if (n > 0) return { hit: true, result: last, attempts: i + 1 };
+    if (i < retries - 1) await sleep(delayMs);
+  }
+  return { hit: false, result: last, attempts: retries };
 }
 
 function printSummary(run) {
@@ -371,7 +416,7 @@ async function ensureTaxSettings(run) {
   };
   if (settings.status !== "active") {
     run.notes.push(`Stripe Tax settings status=${settings.status}; confirm in Dashboard before live.`);
-    recordCheck(run, "tax_settings", "INFO", { status: settings.status });
+    recordCheck(run, "tax_settings", "INFO", { taxStatus: settings.status });
   }
   const regs = await stripeRequest("GET", "/tax/registrations", { limit: 100 });
   const mi = (regs.data || []).find(
@@ -452,7 +497,14 @@ function combinedSessionBaseParams(updatesPriceId, digitalPriceId, couponId) {
         spike: SPIKE,
       },
     },
-    success_url: "https://example.invalid/ok?session_id={CHECKOUT_SESSION_ID}",
+  };
+}
+
+function formSubscriptionParams(base) {
+  return {
+    ...base,
+    ui_mode: "form",
+    return_url: FORM_RETURN_URL,
   };
 }
 
@@ -482,15 +534,14 @@ async function apiCheckoutProbes(run, ids) {
   // V2: customer_creation and payment_intent_data rejected in subscription mode
   const v2a = await tryCreateSession(
     "customer_creation",
-    { ...base, ui_mode: "form", customer_creation: "always" },
+    { ...formSubscriptionParams(base), customer_creation: "always" },
     run,
     "V2a",
   );
   const v2b = await tryCreateSession(
     "payment_intent_data",
     {
-      ...base,
-      ui_mode: "form",
+      ...formSubscriptionParams(base),
       payment_intent_data: { metadata: { spike: SPIKE } },
     },
     run,
@@ -507,8 +558,7 @@ async function apiCheckoutProbes(run, ids) {
   const v4two = await tryCreateSession(
     "two_discounts",
     {
-      ...base,
-      ui_mode: "form",
+      ...formSubscriptionParams(base),
       discounts: [{ coupon: ids.couponId }, { coupon: ids.couponId }],
     },
     run,
@@ -517,8 +567,7 @@ async function apiCheckoutProbes(run, ids) {
   const v4promo = await tryCreateSession(
     "discounts_and_promo",
     {
-      ...base,
-      ui_mode: "form",
+      ...formSubscriptionParams(base),
       allow_promotion_codes: true,
     },
     run,
@@ -534,7 +583,7 @@ async function apiCheckoutProbes(run, ids) {
   // V11: ui_mode form subscription
   const v11 = await tryCreateSession(
     "form_subscription",
-    { ...base, ui_mode: "form", return_url: "https://example.invalid/r?session_id={CHECKOUT_SESSION_ID}" },
+    formSubscriptionParams(base),
     run,
     "V11",
   );
@@ -560,7 +609,7 @@ async function apiCheckoutProbes(run, ids) {
       subscription_data: {
         metadata: { product_line: "ssd", owner_kind: "combined", spike: SPIKE },
       },
-      return_url: "https://example.invalid/r?session_id={CHECKOUT_SESSION_ID}",
+      return_url: FORM_RETURN_URL,
     },
     run,
     "V12",
@@ -574,16 +623,19 @@ function lineTaxSummary(invoice) {
     id: ln.id,
     description: ln.description,
     amount: ln.amount,
-    tax_amounts: ln.tax_amounts,
-    price: ln.price,
+    taxes: ln.taxes,
+    priceId: linePriceId(ln),
   }));
 }
 
 async function attachTestCard(customerId) {
-  await stripeRequest("POST", `/payment_methods/pm_card_visa/attach`, { customer: customerId });
-  await stripeRequest("POST", `/customers/${customerId}`, {
-    invoice_settings: { default_payment_method: "pm_card_visa" },
+  const pm = await stripeRequest("POST", "/payment_methods/pm_card_visa/attach", {
+    customer: customerId,
   });
+  await stripeRequest("POST", `/customers/${customerId}`, {
+    invoice_settings: { default_payment_method: pm.id },
+  });
+  return pm.id;
 }
 
 async function apiInvoiceEmulation(run, ids) {
@@ -591,7 +643,7 @@ async function apiInvoiceEmulation(run, ids) {
   const clock = await stripeRequest(
     "POST",
     "/test_helpers/test_clocks",
-    { frozen_time: frozen, name: `b21-emulation-${frozen}`, metadata: { spike: SPIKE } },
+    { frozen_time: frozen, name: `${CLOCK_NAME_PREFIX}emulation-${frozen}` },
     { idempotencyKey: `b21-clock-emul-${frozen}` },
   );
   run.objects.testClockId = clock.id;
@@ -639,13 +691,16 @@ async function apiInvoiceEmulation(run, ids) {
   const firstPaid = firstInv.status === "paid" || firstInv.paid === true;
   recordCheck(run, "V1", firstPaid ? "PASS" : "FAIL", {
     invoiceId: firstInv.id,
-    status: firstInv.status,
+    invoiceStatus: firstInv.status,
     amount_due: firstInv.amount_due,
     lines: lineTaxSummary(firstInv),
   });
 
-  const digitalLine = (firstInv.lines?.data || []).find((l) => l.amount === 6900 || l.price?.id === ids.digitalPriceId);
-  const updatesLine = (firstInv.lines?.data || []).find((l) => l.price?.id === ids.updatesPriceId);
+  const firstLines = firstInv.lines?.data || [];
+  const digitalLine = firstLines.find(
+    (l) => l.amount === 6900 || linePriceId(l) === ids.digitalPriceId,
+  );
+  const updatesLine = firstLines.find((l) => linePriceId(l) === ids.updatesPriceId);
   const couponOnUpdatesOnly = updatesLine && Number(updatesLine.amount) === 2900
     && digitalLine && Number(digitalLine.amount) === 6900;
   recordCheck(run, "V3", couponOnUpdatesOnly ? "PASS" : "FAIL", {
@@ -654,8 +709,8 @@ async function apiInvoiceEmulation(run, ids) {
     phase: "first_invoice",
   });
 
-  const taxOnDigital = (digitalLine?.tax_amounts || []).reduce((s, t) => s + (t.amount || 0), 0);
-  const taxOnUpdates = (updatesLine?.tax_amounts || []).reduce((s, t) => s + (t.amount || 0), 0);
+  const taxOnDigital = lineTaxCents(digitalLine);
+  const taxOnUpdates = lineTaxCents(updatesLine);
   recordCheck(run, "V5", taxOnDigital > 0 && taxOnUpdates === 0 ? "PASS" : "FAIL", {
     taxOnDigital,
     taxOnUpdates,
@@ -665,6 +720,7 @@ async function apiInvoiceEmulation(run, ids) {
   await stripeRequest("POST", `/test_helpers/test_clocks/${clock.id}/advance`, {
     frozen_time: frozen + 366 * 86400,
   });
+  await waitForTestClockReady(clock.id);
 
   const invList = await stripeRequest("GET", "/invoices", {
     customer: customer.id,
@@ -683,10 +739,10 @@ async function apiInvoiceEmulation(run, ids) {
 
   if (renewal) {
     const rLines = renewal.lines?.data || [];
-    const rDigital = rLines.find((l) => l.price?.id === ids.digitalPriceId);
-    const rUpdates = rLines.find((l) => l.price?.id === ids.updatesPriceId);
-    const rTaxDigital = (rDigital?.tax_amounts || []).reduce((s, t) => s + (t.amount || 0), 0);
-    const rTaxUpdates = (rUpdates?.tax_amounts || []).reduce((s, t) => s + (t.amount || 0), 0);
+    const rDigital = rLines.find((l) => linePriceId(l) === ids.digitalPriceId);
+    const rUpdates = rLines.find((l) => linePriceId(l) === ids.updatesPriceId);
+    const rTaxDigital = lineTaxCents(rDigital);
+    const rTaxUpdates = lineTaxCents(rUpdates);
     recordCheck(run, "V5", rTaxUpdates === 0 ? run.checks.V5?.status || "INFO" : "FAIL", {
       ...(run.checks.V5 || {}),
       renewalTaxOnUpdates: rTaxUpdates,
@@ -715,11 +771,10 @@ async function apiInvoiceEmulation(run, ids) {
   } catch (err) {
     autoTaxOff = { ok: false, error: err.message };
   }
-  run.checks.V6 = {
-    ...run.checks.V6,
+  recordCheck(run, "V6", run.checks.V6?.status || "INFO", {
+    ...(run.checks.V6 || {}),
     automatic_tax_disabled: autoTaxOff,
-    status: run.checks.V6?.status || "INFO",
-  };
+  });
 
   // V7: invoice → invoice_payments → payment_intent → latest_charge
   let v7Calls = 0;
@@ -811,27 +866,27 @@ async function apiInvoiceEmulation(run, ids) {
     price: it.price?.id,
     current_period_end: it.current_period_end,
   }));
-  const topEnd = subFull.current_period_end;
   const invLineEnds = (firstInv.lines?.data || []).map((l) => ({
     line: l.id,
     period_end: l.period?.end,
-    price: l.price?.id,
+    priceId: linePriceId(l),
   }));
   recordCheck(run, "V10", "INFO", {
-    top_level_current_period_end: topEnd,
     items_current_period_end: itemEnds,
     invoice_line_period_end: invLineEnds,
+    top_level_current_period_end_note: "deprecated on this API version; use items.data[].current_period_end",
+    top_level_current_period_end: subFull.current_period_end ?? null,
   });
 
   // V14: subscription search
   try {
-    const found = await stripeRequest("GET", "/subscriptions/search", {
-      query: `metadata['spike']:'${SPIKE}'`,
-      limit: 5,
-    });
-    recordCheck(run, "V14", "PASS", {
+    const { hit, result: found, attempts } = await searchSpikeSubscriptions();
+    const idsFound = (found.data || []).map((s) => s.id);
+    recordCheck(run, "V14", hit ? "PASS" : "NOT VERIFIED", {
       total_count: found.total_count,
-      ids: (found.data || []).map((s) => s.id),
+      ids: idsFound,
+      searchAttempts: attempts,
+      note: hit ? null : "empty search after retries (index lag or metadata not indexed)",
     });
   } catch (err) {
     recordCheck(run, "V14", "FAIL", { error: err.message, stripe: err.stripe });
@@ -861,7 +916,8 @@ async function sessionsCommand(run) {
   const digitalPriceId = await findOrCreateSpikeDigitalPrice(run);
   const params = {
     ...combinedSessionBaseParams(updatesPriceId, digitalPriceId, couponId),
-    ui_mode: "hosted",
+    ui_mode: "hosted_page",
+    success_url: "https://example.invalid/ok?session_id={CHECKOUT_SESSION_ID}",
   };
   const session = await stripeRequest(
     "POST",
@@ -902,10 +958,11 @@ async function verifyCommand(run, csId) {
     payment_intent: session.payment_intent,
     expect: "customer set, payment_intent null",
   });
-  const digitalLine = lines.find((l) => l.amount === 6900);
-  const updatesLine = lines.find((l) => l.amount === 2900 || l.amount === 3900);
-  const taxDigital = (digitalLine?.tax_amounts || []).reduce((s, t) => s + (t.amount || 0), 0);
-  const taxUpdates = (updatesLine?.tax_amounts || []).reduce((s, t) => s + (t.amount || 0), 0);
+  const fullLines = invoice ? (invoice.lines?.data || []) : [];
+  const digitalLineFull = fullLines.find((l) => l.amount === 6900);
+  const updatesLineFull = fullLines.find((l) => l.amount === 2900 || l.amount === 3900);
+  const taxDigital = lineTaxCents(digitalLineFull);
+  const taxUpdates = lineTaxCents(updatesLineFull);
   recordCheck(run, "V5", taxDigital > 0 && taxUpdates === 0 ? "PASS" : "FAIL", { taxDigital, taxUpdates });
   let v7Calls = 0;
   if (invoice) {
@@ -950,7 +1007,7 @@ async function cleanupCommand(run) {
   let clocksDeleted = 0;
   const clocks = await stripeRequest("GET", "/test_helpers/test_clocks", { limit: 100 });
   for (const clock of clocks.data || []) {
-    if (clock.metadata?.spike !== SPIKE) continue;
+    if (!clock.name || !clock.name.startsWith(CLOCK_NAME_PREFIX)) continue;
     try {
       await stripeRequest("DELETE", `/test_helpers/test_clocks/${clock.id}`);
       clocksDeleted += 1;
@@ -999,11 +1056,12 @@ async function main() {
   finishRun(store, run);
 }
 
-const isMain = process.argv[1] && (
-  process.argv[1].endsWith("updates-sandbox-spike.mjs")
-  || process.argv[1].includes("updates-sandbox-spike.mjs")
-);
+const invokedPath = process.argv[1] ? path.resolve(process.argv[1]) : null;
+const isMain = invokedPath === scriptPath;
 
 if (isMain) {
   main();
+} else if (invokedPath && path.basename(invokedPath) === "updates-sandbox-spike.mjs") {
+  console.error(`invoke: node ${scriptPath} <setup|api|sessions|verify <cs_id>|cleanup>`);
+  process.exit(1);
 }
