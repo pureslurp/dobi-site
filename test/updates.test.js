@@ -21,6 +21,8 @@ const {
   isUpdatesInvoiceLine,
   isUpdatesLineCovered,
   updatesLineOnInvoice,
+  updatesLinesOnInvoice,
+  creditedCentsOnUpdatesInvoice,
 } = require("../api/_digital/entitlement");
 const updatesSessionHandler = require("../api/create-updates-session");
 const download = require("../api/download");
@@ -1122,6 +1124,126 @@ describe("entitlement fail-closed branches", () => {
       asset: { kind: "base", edition: "mac" },
     });
     assert.strictEqual(v.updates.state, "none");
+  });
+});
+
+describe("entitlement follow-ups (post-#30)", () => {
+  test("latest paid without Updates price line falls back to older uncovered period", async () => {
+    setUpdatesEnv();
+    const olderEnd = "2026-08-01T00:00:00.000Z";
+    const older = paidUpdatesInvoice(olderEnd, { id: "in_old", created: 100, lineId: "il_old" });
+    const latestDigitalOnly = {
+      id: "in_new", status: "paid", created: 300,
+      lines: {
+        data: [{
+          id: "il_base", amount: 6900,
+          pricing: { price_details: { price: "price_mac" } },
+          period: { end: 9e9 },
+        }],
+      },
+    };
+    const sub = { id: "sub_1", status: "active", created: 1, metadata: { product_line: "updates" } };
+    const { FakeStripe } = fakeStripeCtor({
+      subscriptionsRetrieve: sub,
+      subscriptionsList: { data: [sub] },
+      ...invoicesListHooks([older]),
+      invoicesList: (params) => {
+        if (params.status === "paid") return { data: [latestDigitalOnly, older] };
+        return { data: [latestDigitalOnly, older] };
+      },
+      invoicePaymentsList: { data: [{ payment: { payment_intent: "pi_up" } }] },
+      paymentIntentsRetrieve: () => ({ id: "pi_up", latest_charge: { amount_refunded: 0 } }),
+    });
+    const r = await resolveUpdatesState(new FakeStripe("k"), { customer: "cus_1", mode: "payment" });
+    assert.strictEqual(r.state, "lapsed");
+    assert.strictEqual(r.paidThrough, olderEnd);
+  });
+
+  test("single-line invoice uses max(credit notes, refunds) not both", async () => {
+    setUpdatesEnv();
+    const inv = {
+      id: "in_partial", status: "paid", created: 1,
+      lines: {
+        data: [{
+          id: "il_up",
+          amount: 3900,
+          discount_amounts: [{ amount: 1000 }],
+          pricing: { price_details: { price: "price_updates" } },
+          period: { end: 2e9 },
+        }],
+      },
+    };
+    const { FakeStripe } = fakeStripeCtor({
+      invoicePaymentsList: { data: [{ payment: { payment_intent: "pi_1" } }] },
+      paymentIntentsRetrieve: () => ({ id: "pi_1", latest_charge: { amount_refunded: 1000 } }),
+      creditNotesList: () => ({
+        data: [{
+          status: "issued",
+          lines: { data: [{ invoice_line_item: "il_up", amount: 1000 }] },
+        }],
+      }),
+    });
+    const stripe = new FakeStripe("k");
+    const covered = await isUpdatesLineCovered(stripe, inv, "price_updates");
+    assert.strictEqual(covered, false);
+    const credited = await creditedCentsOnUpdatesInvoice(stripe, inv, "price_updates");
+    assert.strictEqual(credited, 1000);
+  });
+
+  test("void credit notes do not count toward coverage", async () => {
+    setUpdatesEnv();
+    const inv = {
+      id: "in_cn", status: "paid", created: 1,
+      lines: {
+        data: [{
+          id: "il_up", amount: 3900, pricing: { price_details: { price: "price_updates" } },
+          period: { end: 2e9 },
+        }],
+      },
+    };
+    const { FakeStripe } = fakeStripeCtor({
+      invoicePaymentsList: { data: [{ payment: { payment_intent: "pi_1" } }] },
+      paymentIntentsRetrieve: () => ({ id: "pi_1", latest_charge: { amount_refunded: 0 } }),
+      creditNotesList: () => ({
+        data: [{
+          status: "void",
+          lines: { data: [{ invoice_line_item: "il_up", amount: 3900 }] },
+        }],
+      }),
+    });
+    const stripe = new FakeStripe("k");
+    assert.strictEqual(await isUpdatesLineCovered(stripe, inv, "price_updates"), false);
+  });
+
+  test("coverage sums every Updates price line on the invoice", async () => {
+    setUpdatesEnv();
+    const end = Math.floor(Date.parse("2027-05-01T00:00:00Z") / 1000);
+    const inv = {
+      id: "in_multi", status: "paid", created: 1,
+      lines: {
+        data: [
+          { id: "il_a", amount: 1500, pricing: { price_details: { price: "price_updates" } }, period: { end } },
+          { id: "il_b", amount: 1500, pricing: { price_details: { price: "price_updates" } }, period: { end: end + 1 } },
+        ],
+      },
+    };
+    assert.strictEqual(updatesLinesOnInvoice(inv, "price_updates").length, 2);
+    const { FakeStripe } = fakeStripeCtor({
+      invoicePaymentsList: { data: [{ payment: { payment_intent: "pi_1" } }] },
+      paymentIntentsRetrieve: () => ({ id: "pi_1", latest_charge: { amount_refunded: 0 } }),
+      creditNotesList: () => ({
+        data: [{
+          status: "issued",
+          lines: { data: [{ invoice_line_item: "il_a", amount: 1500 }] },
+        }],
+      }),
+    });
+    const stripe = new FakeStripe("k");
+    assert.strictEqual(await isUpdatesLineCovered(stripe, inv, "price_updates"), false);
+    assert.strictEqual(
+      updatesLinePeriodEndIso(inv, "price_updates"),
+      new Date((end + 1) * 1000).toISOString(),
+    );
   });
 });
 

@@ -194,6 +194,17 @@ describe("resolveVersion (slice 1a guards)", () => {
 });
 
 describe("lineStart and lapsed resolveVersion", () => {
+  test("lineStart compares via Date.parse for mixed ISO forms", () => {
+    const d = new Date("2027-02-01T12:34:56.789Z");
+    const manifest = {
+      releases: [
+        { version: "1.6.0", line: "1.6", released_at: d.toISOString(), editions: { mac: { r2_key: "a", sha256: "a".repeat(64) } } },
+        { version: "1.6.1", line: "1.6", released_at: "2027-02-01T12:34:56Z", editions: { mac: { r2_key: "b", sha256: "b".repeat(64) } } },
+      ],
+    };
+    assert.strictEqual(lineStart(manifest, "1.6"), "2027-02-01T12:34:56Z");
+  });
+
   test("lineStart uses Date.parse when ISO strings disagree with lexicographic order", () => {
     const manifest = {
       releases: [
