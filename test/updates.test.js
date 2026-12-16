@@ -23,6 +23,9 @@ const {
   updatesLineOnInvoice,
   updatesLinesOnInvoice,
   creditedCentsOnUpdatesInvoice,
+  listAllCreditNotes,
+  entireInvoiceIsUpdatesPrice,
+  creditNoteLineNetCents,
 } = require("../api/_digital/entitlement");
 const updatesSessionHandler = require("../api/create-updates-session");
 const download = require("../api/download");
@@ -85,7 +88,7 @@ function updatesAddToken(sessionId, createdUnix, secret = process.env.DOWNLOAD_L
 }
 
 function fakeStripeCtor(hooks = {}) {
-  const calls = { create: [], retrieve: [], update: [], list: { subscriptions: [], invoicePayments: [] }, invoices: {}, paymentIntents: {}, subscriptions: {} };
+  const calls = { create: [], retrieve: [], update: [], list: { subscriptions: [], invoicePayments: [], creditNotes: [] }, invoices: {}, paymentIntents: {}, subscriptions: {} };
   class FakeStripe {
     constructor(key, opts) { this.key = key; this.opts = opts; }
     get checkout() {
@@ -157,6 +160,7 @@ function fakeStripeCtor(hooks = {}) {
     get creditNotes() {
       return {
         list: async (params) => {
+          calls.list.creditNotes.push(params);
           if (typeof hooks.creditNotesList === "function") return hooks.creditNotesList(params);
           return hooks.creditNotesList || { data: [] };
         },
@@ -764,7 +768,7 @@ describe("resolveUpdatesState invoice entitlement", () => {
     const sub = { id: "sub_1", status: "active", created: 1, metadata: { product_line: "updates" } };
     const { FakeStripe } = stripeWithSub(sub, invoicesListHooks([newer, older]), {
       creditNotesList: (params) => (params.invoice === "in_new"
-        ? { data: [{ lines: { data: [{ invoice_line_item: "il_new", amount: 3900 }] } }] }
+        ? { data: [{ status: "issued", lines: { data: [{ invoice_line_item: "il_new", amount: 3900 }] } }] }
         : { data: [] }),
     });
     const r = await resolveUpdatesState(new FakeStripe("k"), { customer: "cus_1", mode: "payment" });
@@ -795,7 +799,7 @@ describe("resolveUpdatesState invoice entitlement", () => {
     const sub = { id: "sub_1", status: "past_due", created: 1, metadata: { product_line: "updates" } };
     const { FakeStripe } = stripeWithSub(sub, invoicesListHooks([newerCredited, older]), {
       creditNotesList: (params) => (params.invoice === "in_new"
-        ? { data: [{ lines: { data: [{ invoice_line_item: "il_new", amount: 3900 }] } }] }
+        ? { data: [{ status: "issued", lines: { data: [{ invoice_line_item: "il_new", amount: 3900 }] } }] }
         : { data: [] }),
     });
     const r = await resolveUpdatesState(new FakeStripe("k"), { customer: "cus_1", mode: "payment" });
@@ -1497,6 +1501,128 @@ describe("entitlement follow-ups round 1 (#31)", () => {
     const stripe = new FakeStripe("k");
     assert.strictEqual(await creditedCentsOnUpdatesInvoice(stripe, inv, "price_updates"), 3000);
     assert.deepStrictEqual(calls, [undefined, "cn_1"]);
+  });
+});
+
+describe("entitlement follow-ups round 2 (#31)", () => {
+  test("listAllCreditNotes stops on stuck has_more cursor", async () => {
+    setUpdatesEnv();
+    let pages = 0;
+    const { FakeStripe } = fakeStripeCtor({
+      creditNotesList: () => {
+        pages += 1;
+        return {
+          data: [{ id: "cn_stuck", status: "issued", lines: { data: [] } }],
+          has_more: true,
+        };
+      },
+    });
+    const notes = await listAllCreditNotes(new FakeStripe("k"), "in_stuck");
+    assert.strictEqual(notes.length, 2);
+    assert.strictEqual(pages, 2);
+  });
+
+  test("CN line net clamps at zero; 100 gross and 400 discount still allows 2900 cover", async () => {
+    setUpdatesEnv();
+    assert.strictEqual(creditNoteLineNetCents({ amount: 100, discount_amounts: [{ amount: 400 }] }), 0);
+    const inv = {
+      id: "in_clamp", status: "paid",
+      lines: {
+        data: [{
+          id: "il_up", amount: 3900, discount_amounts: [{ amount: 1000 }],
+          pricing: { price_details: { price: "price_updates" } },
+          period: { end: 2e9 },
+        }],
+      },
+    };
+    const { FakeStripe, calls } = fakeStripeCtor({
+      creditNotesList: () => ({
+        data: [{
+          status: "issued",
+          lines: {
+            data: [
+              { invoice_line_item: { id: "il_up" }, amount: 100, discount_amounts: [{ amount: 400 }] },
+              { invoice_line_item: "il_up", amount: 2900 },
+            ],
+          },
+        }],
+      }),
+    });
+    const stripe = new FakeStripe("k");
+    assert.strictEqual(await isUpdatesLineCovered(stripe, inv, "price_updates"), true);
+    assert.strictEqual(calls.list.creditNotes.length, 1);
+    assert.strictEqual(calls.list.invoicePayments.length, 0);
+  });
+
+  test("invoice.lines.has_more prevents treating invoice as Updates-only for refunds", async () => {
+    setUpdatesEnv();
+    const inv = {
+      id: "in_paged", status: "paid",
+      lines: {
+        has_more: true,
+        data: [{ id: "il_up", amount: 2900, pricing: { price_details: { price: "price_updates" } }, period: { end: 2e9 } }],
+      },
+    };
+    assert.strictEqual(entireInvoiceIsUpdatesPrice(inv, "price_updates"), false);
+    const { FakeStripe, calls } = fakeStripeCtor({
+      invoicePaymentsList: { data: [{ payment: { payment_intent: "pi_1" } }] },
+      paymentIntentsRetrieve: () => { throw new Error("PI should not run"); },
+      creditNotesList: () => ({ data: [] }),
+    });
+    const stripe = new FakeStripe("k");
+    assert.strictEqual(await isUpdatesLineCovered(stripe, inv, "price_updates"), false);
+    assert.strictEqual(calls.list.invoicePayments.length, 0);
+  });
+
+  test("resolveUpdatesState active when latest paid Updates line is uncovered", async () => {
+    setUpdatesEnv();
+    const paidInv = paidUpdatesInvoice("2029-01-01T00:00:00.000Z", { created: 200 });
+    const sub = { id: "sub_act", status: "active", created: 1, metadata: { product_line: "updates" } };
+    const { FakeStripe } = fakeStripeCtor({
+      subscriptionsRetrieve: sub,
+      subscriptionsList: { data: [sub] },
+      ...invoicesListHooks(paidInv),
+      invoicePaymentsList: { data: [{ payment: { payment_intent: "pi_up" } }] },
+      paymentIntentsRetrieve: () => ({ id: "pi_up", latest_charge: { amount_refunded: 0 } }),
+    });
+    const r = await resolveUpdatesState(new FakeStripe("k"), { customer: "cus_1", mode: "payment" });
+    assert.strictEqual(r.state, "active");
+    assert.strictEqual(r.subscriptionId, "sub_act");
+  });
+
+  test("fully credited invoice yields none from canceled subscription", async () => {
+    setUpdatesEnv();
+    const inv = {
+      id: "in_none", status: "paid", created: 1,
+      lines: {
+        data: [{
+          id: "il_up", amount: 2900, pricing: { price_details: { price: "price_updates" } },
+          period: { end: 2e9 },
+        }],
+      },
+    };
+    const { FakeStripe } = fakeStripeCtor({
+      creditNotesList: () => ({
+        data: [{
+          status: "issued",
+          lines: { data: [{ invoice_line_item: "il_up", amount: 2900 }] },
+        }],
+      }),
+    });
+    const sub = { id: "sub_c", status: "canceled", metadata: { product_line: "updates" } };
+    const hooks = fakeStripeCtor({
+      subscriptionsRetrieve: sub,
+      subscriptionsList: { data: [sub] },
+      invoicesList: () => ({ data: [inv] }),
+      creditNotesList: () => ({
+        data: [{
+          status: "issued",
+          lines: { data: [{ invoice_line_item: "il_up", amount: 2900 }] },
+        }],
+      }),
+    });
+    const r = await resolveUpdatesState(new hooks.FakeStripe("k"), { customer: "cus", mode: "payment" });
+    assert.strictEqual(r.state, "none");
   });
 });
 
