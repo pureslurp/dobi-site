@@ -280,7 +280,7 @@ describe("flag-off digital session snapshot", () => {
       "mac", "price_mac", "https://www.dobi.guide", null);
     assert.strictEqual(p.mode, "payment");
     assert.strictEqual(p.customer_creation, "always");
-    assert.deepStrictEqual(p.payment_intent_data.metadata.release_line, "1.5");
+    assert.deepStrictEqual(p.payment_intent_data.metadata.release_line, lineOf(config.CURRENT_RELEASE));
     assert.strictEqual(p.discounts, undefined);
   });
   test("updates endpoint 404 when flag off", async () => {

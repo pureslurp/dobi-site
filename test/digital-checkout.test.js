@@ -13,6 +13,7 @@ const fetchCalls = [];
 globalThis.fetch = async (url) => { fetchCalls.push(String(url)); throw new Error("network disabled in tests"); };
 
 const config = require("../api/_digital/digital-config");
+const { lineOf } = require("../api/_digital/releases");
 const { linkToken, verifyLink } = require("../api/_digital/link-token");
 const { presignUrl, presignR2Get } = require("../api/_digital/r2-presign");
 const { StripeSessionEntitlements } = require("../api/_digital/entitlement");
@@ -192,7 +193,7 @@ describe("POST /api/create-digital-session", () => {
       const meta = {
         edition, bind_to: bindTo, product_line: "digital",
         release: config.CURRENT_RELEASE,
-        release_line: "1.5",
+        release_line: lineOf(config.CURRENT_RELEASE),
       };
       assert.strictEqual(p.mode, "payment");
       assert.strictEqual(p.ui_mode, "form");
@@ -522,7 +523,7 @@ describe("entitlement (Phase 1: Stripe session check)", () => {
     const v = await new StripeSessionEntitlements(new FakeStripe("sk_test_fake")).check({ subject: SUBJECT, asset: ASSET });
     assert.deepStrictEqual(v, {
       allowed: true, reason: "paid", edition: "windows",
-      baseLine: "1.5",
+      baseLine: lineOf(config.CURRENT_RELEASE),
       updates: { state: "none" },
       subscriptionId: undefined,
       session: {
@@ -554,7 +555,7 @@ describe("entitlement (Phase 1: Stripe session check)", () => {
     const v = await new StripeSessionEntitlements(new FakeStripe("k")).check({ subject: SUBJECT, asset: ASSET });
     assert.deepStrictEqual(v, {
       allowed: true, reason: "no_payment_required", edition: "windows",
-      baseLine: "1.5",
+      baseLine: lineOf(config.CURRENT_RELEASE),
       updates: { state: "none" },
       subscriptionId: undefined,
       session: {
