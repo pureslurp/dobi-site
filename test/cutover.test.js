@@ -49,3 +49,18 @@ test("FAQ and refund copy: US only, plus tax, two emails, refund revokes", () =>
   assert.match(refund, /A partial refund doesn't\./);
   assert.doesNotMatch(refund, /revoke your license, so reach out/);
 });
+
+test("returns: no free return shipping; SSD return postage is the buyer's", () => {
+  const buyerPays =
+    /Return shipping isn't prepaid; you're responsible for shipping the drive back if you return it\./;
+  const freeReturnOffers =
+    /free return|prepaid return|return shipping label at no cost|provide a return shipping label|we'll provide a return/i;
+  for (const f of pages) {
+    const src = read(f);
+    assert.doesNotMatch(src, freeReturnOffers, f);
+  }
+  const faq = read("faq.html");
+  const refund = read("refund.html");
+  assert.match(faq, buyerPays);
+  assert.match(refund, buyerPays);
+});
