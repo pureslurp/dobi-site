@@ -109,6 +109,29 @@ const V160 = {
   },
 };
 
+const V164 = {
+  mac: {
+    r2_key: "v1.6.4/DoBi-darwin-v1.6.4.zip",
+    sha256: "420d85453539532748195873901c63ad9e2594b7c4b92133f0c990ed88083373",
+    bytes: 9980978899,
+  },
+  "mac-ssd": {
+    r2_key: "v1.6.4/DoBi-darwin-portable-ssd-v1.6.4.zip",
+    sha256: "c2e7a03ae7af8cd5b6537b920945dae58380bdcc843d7074bbc715a47c416c23",
+    bytes: 9980978899,
+  },
+  windows: {
+    r2_key: "v1.6.4/DoBi-windows-v1.6.4.zip",
+    sha256: "29fd8d7080e0b215a2d742d66320f5ce376445ad2bc6cefa8b5e0939b07e46b9",
+    bytes: 11588619978,
+  },
+  "windows-ssd": {
+    r2_key: "v1.6.4/DoBi-windows-portable-ssd-v1.6.4.zip",
+    sha256: "7d97ac060a44e4fe414d747e73fa885e428fec20ccf3b06ac6df40e02eece91d",
+    bytes: 11588619978,
+  },
+};
+
 function legacyObjectKey(edition, release) {
   const keys = {
     mac: `v${release}/DoBi-darwin-v${release}.zip`,
@@ -121,7 +144,7 @@ function legacyObjectKey(edition, release) {
 
 function fixtureWith160() {
   const base = loadManifest();
-  if (base.current === "1.6.0" && base.releases.some((r) => r.version === "1.6.0")) {
+  if (base.releases.some((r) => r.version === "1.6.0")) {
     return base;
   }
   return {
@@ -227,22 +250,31 @@ describe("committed releases.json", () => {
     const m = loadManifest();
     const r = m.releases.find((x) => x.version === "1.6.0");
     assert.ok(r);
-    assert.strictEqual(m.current, "1.6.0");
     for (const ed of EDITION_IDS) {
       assert.deepStrictEqual(r.editions[ed], V160[ed]);
     }
   });
 
-  test("only 1.5.x patches and 1.6.0 are shipped (no verifiable 1.4.2 or 1.5.0 hashes in repo)", () => {
+  test("1.6.4 edition keys, sha256, and bytes match shipped release", () => {
     const m = loadManifest();
-    assert.deepStrictEqual(m.releases.map((r) => r.version), ["1.5.1", "1.5.2", "1.5.3", "1.6.0"]);
+    const r = m.releases.find((x) => x.version === "1.6.4");
+    assert.ok(r);
+    assert.strictEqual(m.current, "1.6.4");
+    for (const ed of EDITION_IDS) {
+      assert.deepStrictEqual(r.editions[ed], V164[ed]);
+    }
+  });
+
+  test("only 1.5.x patches and 1.6.x are shipped (no verifiable 1.4.2 or 1.5.0 hashes in repo)", () => {
+    const m = loadManifest();
+    assert.deepStrictEqual(m.releases.map((r) => r.version), ["1.5.1", "1.5.2", "1.5.3", "1.6.0", "1.6.4"]);
   });
 });
 
 describe("resolveVersion (slice 1a guards)", () => {
   const cfg = { grandfatherLine: "1.5", updatesLaunchedAt: null };
 
-  test("1.6.0 current: 1.4.2 and 1.5.1 buyers stay on the 1.5 line (1.5.3)", () => {
+  test("1.6.4 current: 1.4.2 and 1.5.1 buyers stay on the 1.5 line (1.5.3)", () => {
     const manifest = fixtureWith160();
     for (const release of ["1.4.2", "1.5.1"]) {
       const session = { metadata: { release }, created: 1_700_000_000 };
