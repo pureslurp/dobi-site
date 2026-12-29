@@ -132,6 +132,29 @@ const V164 = {
   },
 };
 
+const V165 = {
+  mac: {
+    r2_key: "v1.6.5/DoBi-darwin-v1.6.5.zip",
+    sha256: "40c17b32cf488719d631c06c6cd1e61cf934c68c9ca0a30f797674e4db2d7e44",
+    bytes: 9981162595,
+  },
+  "mac-ssd": {
+    r2_key: "v1.6.5/DoBi-darwin-portable-ssd-v1.6.5.zip",
+    sha256: "02afb2a6afe75d0799691d3f76f0ec955726397cdcfaa817e072635ca59e7ef6",
+    bytes: 9981162595,
+  },
+  windows: {
+    r2_key: "v1.6.5/DoBi-windows-v1.6.5.zip",
+    sha256: "bad81bab0a46e7e19a66d5941a817c8ccada1b647d6e8e8745e2b1687d936f19",
+    bytes: 11588642123,
+  },
+  "windows-ssd": {
+    r2_key: "v1.6.5/DoBi-windows-portable-ssd-v1.6.5.zip",
+    sha256: "c9e562c97e81b78d051289f9d6bd33050d67c2b591fe43f50ed455e4dfa40bf2",
+    bytes: 11588642123,
+  },
+};
+
 function legacyObjectKey(edition, release) {
   const keys = {
     mac: `v${release}/DoBi-darwin-v${release}.zip`,
@@ -259,22 +282,31 @@ describe("committed releases.json", () => {
     const m = loadManifest();
     const r = m.releases.find((x) => x.version === "1.6.4");
     assert.ok(r);
-    assert.strictEqual(m.current, "1.6.4");
     for (const ed of EDITION_IDS) {
       assert.deepStrictEqual(r.editions[ed], V164[ed]);
     }
   });
 
+  test("1.6.5 edition keys, sha256, and bytes match shipped release", () => {
+    const m = loadManifest();
+    const r = m.releases.find((x) => x.version === "1.6.5");
+    assert.ok(r);
+    assert.strictEqual(m.current, "1.6.5");
+    for (const ed of EDITION_IDS) {
+      assert.deepStrictEqual(r.editions[ed], V165[ed]);
+    }
+  });
+
   test("only 1.5.x patches and 1.6.x are shipped (no verifiable 1.4.2 or 1.5.0 hashes in repo)", () => {
     const m = loadManifest();
-    assert.deepStrictEqual(m.releases.map((r) => r.version), ["1.5.1", "1.5.2", "1.5.3", "1.6.0", "1.6.4"]);
+    assert.deepStrictEqual(m.releases.map((r) => r.version), ["1.5.1", "1.5.2", "1.5.3", "1.6.0", "1.6.4", "1.6.5"]);
   });
 });
 
 describe("resolveVersion (slice 1a guards)", () => {
   const cfg = { grandfatherLine: "1.5", updatesLaunchedAt: null };
 
-  test("1.6.4 current: 1.4.2 and 1.5.1 buyers stay on the 1.5 line (1.5.3)", () => {
+  test("1.6.5 current: 1.4.2 and 1.5.1 buyers stay on the 1.5 line (1.5.3)", () => {
     const manifest = fixtureWith160();
     for (const release of ["1.4.2", "1.5.1"]) {
       const session = { metadata: { release }, created: 1_700_000_000 };
